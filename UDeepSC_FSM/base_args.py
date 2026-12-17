@@ -21,7 +21,7 @@ def get_args():
                         help='number of data samples per epoch')
     parser.add_argument('--data_path', default='data/', type=str,
                         help='dataset path')
-    parser.add_argument('--input_size', default=32, type=int,
+    parser.add_argument('--input_size', default=224, type=int,
                         help='images input size for data')
     parser.add_argument('--drop_path', type=float, default=0.1, metavar='PCT',
                         help='Drop path rate (default: 0.1)')
@@ -98,6 +98,10 @@ def get_args():
                         type=str, help='Eval Data')
     parser.add_argument('--ta_sel', default='imgc,textc', type=str,
                         help='Comma-separated task list for multi-task training (e.g. imgc,textc,sper)')
+    parser.add_argument('--channel_type', default='AWGN', choices=['AWGN', 'Rayleigh', 'Rician'],
+                        help='Wireless channel used for evaluation/inference')
+    parser.add_argument('--cbr', default=None, type=float,
+                        help='Optional target FSM token CBR in (0, 1]; default uses learned SNR-to-rate policy')
 
 
     return parser.parse_args()

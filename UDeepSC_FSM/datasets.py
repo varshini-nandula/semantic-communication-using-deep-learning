@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import torch
 import numpy as np
 import pandas as pd
@@ -16,6 +17,55 @@ from msa_utils import PAD, Config_MSA, MSA
 # from pytorch_transformers import BertTokenizer
 from torch.utils.data.sampler import RandomSampler
 _bert_tokenizer = None
+
+SUPPORTED_TASKS = {"imgc", "imgr", "textc", "textr", "vqa", "msa", "sper"}
+
+
+def validate_task_configuration(args):
+    """Fail early on task/split combinations the model cannot execute."""
+    task_list = [task.strip() for task in str(getattr(args, "ta_sel", "") or "").split(",") if task.strip()]
+    if not task_list:
+        raise ValueError("ta_sel must name at least one supported task")
+    unknown = sorted(set(task_list) - SUPPORTED_TASKS)
+    if unknown:
+        raise ValueError(f"Unsupported task(s) in ta_sel: {unknown}; choose from {sorted(SUPPORTED_TASKS)}")
+    if len(task_list) != len(set(task_list)):
+        raise ValueError("ta_sel contains duplicate task names")
+
+    selected_eval = str(getattr(args, "ta_perform", "") or "").strip()
+    if getattr(args, "eval", False) and not selected_eval:
+        raise ValueError("--eval requires --ta_perform to select the held-out task")
+    if selected_eval and selected_eval not in SUPPORTED_TASKS:
+        raise ValueError(f"Unsupported ta_perform {selected_eval!r}; choose from {sorted(SUPPORTED_TASKS)}")
+    if selected_eval and selected_eval not in task_list:
+        raise ValueError(f"ta_perform={selected_eval!r} must also appear in --ta_sel={task_list}")
+
+    image_tasks = {task for task in task_list + ([selected_eval] if selected_eval else [])
+                   if task.startswith("img") or task == "vqa"}
+    if image_tasks and int(args.input_size) != 224:
+        raise ValueError("The current ViT encoder requires --input_size 224; the image reconstruction head outputs native 32x32 images.")
+    if "sper" in task_list or selected_eval == "sper":
+        configured = str(getattr(args, "speech_data_path", "") or "").strip()
+        if not configured:
+            raise ValueError("Speech reconstruction requires --speech_data_path pointing to a LibriSpeech audio directory")
+        if not Path(configured).expanduser().exists():
+            raise FileNotFoundError(f"speech_data_path does not exist: {configured}")
+    if int(args.batch_size) <= 0 or int(args.epochs) <= 0:
+        raise ValueError("batch_size and epochs must be positive")
+    if int(getattr(args, "num_samples", 1)) <= 0:
+        raise ValueError("num_samples must be positive")
+    target_cbr = getattr(args, "cbr", None)
+    if target_cbr is not None and (not np.isfinite(float(target_cbr)) or not 0.0 < float(target_cbr) <= 1.0):
+        raise ValueError("cbr must be finite and in (0, 1]")
+    return task_list
+
+
+def _validate_dataset_split(dataset, task, is_train):
+    split_name = "train" if is_train else "held-out"
+    if task == "sper" and not getattr(dataset, "file_list", None):
+        raise RuntimeError(f"No LibriSpeech audio files found for {split_name} split; refusing synthetic fallback")
+    if len(dataset) == 0:
+        raise RuntimeError(f"Dataset for task {task!r} has no samples in the {split_name} split")
 
 def get_bert_tokenizer():
     global _bert_tokenizer
@@ -126,6 +176,7 @@ def build_dataset_test(is_train, args):
     else:
         raise NotImplementedError()
 
+    _validate_dataset_split(dataset, args.ta_perform, is_train)
     return dataset
 
 def build_dataset_train(is_train, ta_sel, args):
@@ -174,6 +225,8 @@ def build_dataset_train(is_train, ta_sel, args):
         
         datasets[ta] = dataset
 
+    for task_name, dataset in datasets.items():
+        _validate_dataset_split(dataset, task_name, is_train)
     return datasets
 
 
