@@ -53,7 +53,7 @@ def _try_load_model():
 # =============================================================================
 def run_vision_recon_demo(image_path=None, snr_db=10.0, cbr=0.5, channel_type="AWGN", hardware_bridge=None):
     print("\n" + "=" * 70)
-    print(" [OUR PIPELINE - VISION] Image Reconstruction & FSM Patch Selection")
+    print(" [OUR PIPELINE - VISION] Image Reconstruction & Learned FSM")
     print("=" * 70)
 
     model, loaded = _try_load_model()
@@ -73,16 +73,16 @@ def run_vision_recon_demo(image_path=None, snr_db=10.0, cbr=0.5, channel_type="A
     # FSM selection
     _, norm_scores, mask = FSMSelector.score_and_select(patches, cbr=cbr, modality="vision")
     kept_count = int(np.sum(mask))
-    print(f"[*] FSM Selection        : Retained {kept_count}/{total_patches} patches (CBR={cbr:.2f} | {(1-cbr)*100:.0f}% bandwidth saved)")
+    print(f"[*] Proxy patch mask     : {kept_count}/{total_patches} patches; used only for overlay/fallback.")
 
     # Optional Hardware Transmission
     if hardware_bridge and hardware_bridge.connected:
         dummy_bytes = bytes([int(v * 255) for v in norm_scores[mask][:64]])
         rx_bytes, t_ms = hardware_bridge.transmit_bytes(dummy_bytes)
-        print(f"[*] ESP-NOW RF Transfer  : Transmitted via ESP32 in {t_ms:.1f} ms")
+        print(f"[*] ESP-NOW demo payload : Sent proxy-score bytes (not neural latents) in {t_ms:.1f} ms")
 
     # Wireless channel transmission & Neural Reconstruction
-    print(f"[*] Channel Transmission : {kept_count} patch latents over {channel_type} @ SNR={snr_db:.1f} dB")
+    print(f"[*] Neural channel       : learned FSM target CBR={cbr:.2f}; {channel_type} @ SNR={snr_db:.1f} dB")
     recon_pipeline = "Neural U-DeepSC ViT + Decoder ('imgr')"
     if model is not None:
         try:
@@ -109,8 +109,8 @@ def run_vision_recon_demo(image_path=None, snr_db=10.0, cbr=0.5, channel_type="A
     print(f"  * Pipeline Execution   : {recon_pipeline}")
     print(f"  * PSNR                 : {psnr:.2f} dB")
     print(f"  * SSIM ({ssim_method}): {ssim:.4f}")
-    print(f"  * Patches Transmitted  : {kept_count} / {total_patches}")
-    print(f"  * Bandwidth Reduction  : {(1-cbr)*100:.1f}%")
+    print(f"  * Proxy Mask Patches   : {kept_count} / {total_patches} (overlay/fallback only)")
+    print(f"  * Requested CBR        : {cbr:.3f} (neural token counts appear only on neural path)")
     print(f"  * Channel Model        : {channel_type}")
     print("-" * 50)
 
@@ -148,8 +148,9 @@ def run_text_recon_demo(custom_text=None, snr_db=10.0, cbr=0.5, channel_type="AW
     _, norm_scores, mask = FSMSelector.score_and_select(tokens, cbr=cbr, modality="text")
     kept_tokens = [tokens[i] for i in range(len(tokens)) if mask[i] and tokens[i] not in ["[PAD]"]]
     pruned_tokens = [tokens[i] for i in range(len(tokens)) if not mask[i] and tokens[i] not in ["[PAD]","[CLS]","[SEP]"]]
-    print(f"[*] FSM Kept Tokens      : {', '.join(kept_tokens)}")
-    print(f"[*] FSM Pruned Tokens    : {', '.join(pruned_tokens) if pruned_tokens else 'None'}")
+    print(f"[*] Proxy token mask     : retained {', '.join(kept_tokens)}")
+    print(f"[*] Proxy pruned tokens  : {', '.join(pruned_tokens) if pruned_tokens else 'None'}")
+    print("[*] Note                 : proxy scores are for visualization/fallback; neural inference uses its learned FSM.")
 
     recon_pipeline = "Neural BERT + Decoder ('textr')"
     if model is not None:
@@ -181,7 +182,7 @@ def run_text_recon_demo(custom_text=None, snr_db=10.0, cbr=0.5, channel_type="AW
     print(f"  * Received Sentence    : \"{safe_sentence}\"")
     print(f"  * BLEU-4 Score         : {bleu:.4f}  [nltk BLEU-4]")
     print(f"  * Semantic Similarity  : {sem_sim*100:.1f}%  [{sim_method}]")
-    print(f"  * Bandwidth Saved      : {(1-cbr)*100:.0f}%  (CBR={cbr:.2f})")
+    print(f"  * Requested CBR        : {cbr:.3f} (neural token counts appear only on neural path)")
     print(f"  * Channel Model        : {channel_type}")
     print("-" * 50 + "\n")
 
@@ -214,7 +215,7 @@ def run_speech_recon_demo(audio_path=None, snr_db=10.0, cbr=0.5, channel_type="A
     # 2. FSM time-frame selection
     _, norm_scores, mask = FSMSelector.score_and_select(orig_spec, cbr=cbr, modality="speech")
     kept_frames = int(np.sum(mask))
-    print(f"[*] Speech FSM Selection : Retained {kept_frames}/{orig_spec.shape[1]} time frames (CBR={cbr:.2f})")
+    print(f"[*] Proxy frame mask     : {kept_frames}/{orig_spec.shape[1]} frames; visualization/fallback only.")
 
     # 3. Channel transmission & Neural Speech Reconstruction
     recon_pipeline = "Neural SPTEncoder_FSM + Decoder ('sper')"
@@ -255,10 +256,10 @@ def run_speech_recon_demo(audio_path=None, snr_db=10.0, cbr=0.5, channel_type="A
     print(f"  * Pipeline Execution   : {recon_pipeline}")
     print(f"  * Spectrogram Mel-MSE  : {mse_spec:.5f}")
     print(f"  * Spectrogram PSNR     : {psnr_spec:.2f} dB")
-    print(f"  * Frames Transmitted   : {kept_frames}/{orig_spec.shape[1]}")
-    print(f"  * Bandwidth Saved      : {(1-cbr)*100:.1f}%  (CBR={cbr:.2f})")
+    print(f"  * Proxy Mask Frames    : {kept_frames}/{orig_spec.shape[1]} (fallback only)")
+    print(f"  * Requested CBR        : {cbr:.3f} (neural token counts appear only on neural path)")
     print(f"  * Channel Model        : {channel_type}")
-    print("  * Novelty Highlight    : Base U-DeepSC paper had ZERO speech reconstruction!")
+    print("  * Neural selection     : learned speech FSM; proxy frame mask is used only by fallback.")
     print("-" * 50)
 
     out_file = OUTPUTS_DIR / f"contributions_speech_{channel_type}_snr{int(snr_db)}dB_cbr{int(cbr*100)}.png"

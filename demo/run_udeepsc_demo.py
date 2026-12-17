@@ -63,7 +63,7 @@ def run_baseline_image_demo(image_path=None, snr_db=10.0, cbr=0.5, channel_type=
     print(f"[*] Channel Model        : {channel_type} @ SNR={snr_db:.1f} dB")
 
     pred_class, conf, probs = BaselineClassifier.infer_image_class(
-        str(image_path), snr_db=snr_db, channel_type=channel_type, model=model
+        str(image_path), snr_db=snr_db, channel_type=channel_type, cbr=cbr, model=model
     )
 
     print("\n" + "-" * 50)
@@ -121,7 +121,7 @@ def run_baseline_text_demo(custom_text=None, snr_db=10.0, cbr=0.5, channel_type=
     print(f"[*] Channel Model        : {channel_type} @ SNR={snr_db:.1f} dB")
 
     pred, conf, probs = BaselineClassifier.infer_text_sentiment(
-        custom_text, snr_db=snr_db, channel_type=channel_type, model=model
+        custom_text, snr_db=snr_db, channel_type=channel_type, cbr=cbr, model=model
     )
 
     print("\n" + "-" * 50)
@@ -137,25 +137,21 @@ def run_baseline_text_demo(custom_text=None, snr_db=10.0, cbr=0.5, channel_type=
 # =============================================================================
 # 3. Speech Sentiment Regression Demo ('msa') [Original Paper's Speech Task]
 # =============================================================================
-def run_baseline_speech_demo(snr_db=10.0, channel_type="AWGN"):
+def run_baseline_speech_demo(snr_db=10.0, cbr=0.5, channel_type="AWGN"):
     print("\n" + "=" * 70)
-    print(" [BASELINE SPEECH] Original U-DeepSC Acoustic Sentiment Task ('msa')")
+    print(" [BASELINE SPEECH] MSA inference availability")
     print("=" * 70)
     print(" [*] Base Paper Context   : The original paper ONLY supported CMU-MOSEI")
     print("                            74-dim pre-extracted acoustic features for 'msa'")
     print("                            (Multimodal Sentiment Analysis), NOT reconstruction!")
-    print(f"[*] Feature Dimension    : 74 acoustic dimensions -> Linear(74, 128)")
-    print(f"[*] Channel Transmission : {channel_type} @ SNR={snr_db:.1f} dB")
-
-    model, loaded = _try_load_baseline_model()
-    score = BaselineClassifier.infer_acoustic_sentiment(snr_db=snr_db, channel_type=channel_type, model=model)
+    print(f"[*] Channel Settings     : {channel_type} @ SNR={snr_db:.1f} dB | requested CBR={cbr:.2f}")
+    print("[*] Supplied Input       : speech-only audio; no aligned MSA feature tuple")
 
     print("\n" + "-" * 50)
-    print(" [RESULTS] U-DEEPSC ACOUSTIC SENTIMENT REGRESSION")
+    print(" [RESULTS] SPEECH TASK STATUS")
     print("-" * 50)
-    print(f"  * Sentiment Score      : {score:+.2f}  (range: -3.0 to +3.0)")
-    print(f"  * Interpretation       : {'Positive Sentiment' if score > 0 else 'Negative Sentiment'}")
-    print(f"  * Base Paper Limit     : NO speech reconstruction existed in U-DeepSC!")
+    print("  * MSA sentiment        : unavailable from speech-only input")
+    print("  * Reason               : MSA requires aligned multimodal task features; the demo has no such sample")
     print("-" * 50 + "\n")
 
 
@@ -176,13 +172,13 @@ def run_baseline_multitask_demo(image_path=None, custom_text=None, snr_db=10.0, 
     if not custom_text:
         custom_text = "Semantic communication preserves deep meaning over noisy wireless channels."
 
-    pred_class, img_conf, probs = BaselineClassifier.infer_image_class(str(image_path), snr_db, channel_type, model=model)
-    text_pred, text_conf, _ = BaselineClassifier.infer_text_sentiment(custom_text, snr_db, channel_type, model=model)
-    speech_score = BaselineClassifier.infer_acoustic_sentiment(snr_db=snr_db, channel_type=channel_type, model=model)
+    pred_class, img_conf, probs = BaselineClassifier.infer_image_class(str(image_path), snr_db, channel_type, cbr=cbr, model=model)
+    text_pred, text_conf, _ = BaselineClassifier.infer_text_sentiment(custom_text, snr_db, channel_type, cbr=cbr, model=model)
+    speech_score = BaselineClassifier.infer_acoustic_sentiment(snr_db=snr_db, channel_type=channel_type, cbr=cbr, model=model)
 
     print(f"\n[*] Vision ('imgc')      : Image '{Path(image_path).name}' -> {pred_class.upper()} ({img_conf*100:.1f}%)")
     print(f"[*] Text ('textc')        : \"{custom_text}\" -> {text_pred.upper()} ({text_conf*100:.1f}%)")
-    print(f"[*] Speech ('msa')        : 74-dim CMU-MOSEI features -> Score: {speech_score:+.2f}")
+    print("[*] Speech ('msa')       : unavailable (no aligned multimodal MSA sample)")
     print(f"[*] Wireless Channel     : {channel_type} @ SNR={snr_db:.1f} dB | CBR={cbr:.2f}")
 
     out_file = OUTPUTS_DIR / f"baseline_multitask_{channel_type}_snr{int(snr_db)}dB.png"
@@ -223,7 +219,7 @@ def baseline_interactive_menu():
         elif choice == "2":
             run_baseline_text_demo(snr_db=snr, cbr=cbr, channel_type=channel_type)
         elif choice == "3":
-            run_baseline_speech_demo(snr_db=snr, channel_type=channel_type)
+            run_baseline_speech_demo(snr_db=snr, cbr=cbr, channel_type=channel_type)
         elif choice == "4":
             run_baseline_multitask_demo(snr_db=snr, cbr=cbr, channel_type=channel_type)
         elif choice == "5":
@@ -255,7 +251,7 @@ if __name__ == "__main__":
     elif args.mode == "text":
         run_baseline_text_demo(custom_text=args.text, snr_db=args.snr, cbr=args.cbr, channel_type=args.channel)
     elif args.mode == "speech":
-        run_baseline_speech_demo(snr_db=args.snr, channel_type=args.channel)
+        run_baseline_speech_demo(snr_db=args.snr, cbr=args.cbr, channel_type=args.channel)
     elif args.mode == "multitask":
         run_baseline_multitask_demo(image_path=args.image, custom_text=args.text, snr_db=args.snr, cbr=args.cbr, channel_type=args.channel)
     else:

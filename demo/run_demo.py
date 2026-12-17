@@ -482,7 +482,7 @@ def main():
         elif mode == "text":
             run_baseline_text_demo(args.text, args.snr, args.cbr, args.channel)
         elif mode == "speech":
-            run_baseline_speech_demo(args.snr, args.channel)
+            run_baseline_speech_demo(args.snr, args.cbr, args.channel)
         elif mode == "multimodal":
             run_baseline_multitask_demo(args.image, args.text, args.snr, args.cbr, args.channel)
         else:

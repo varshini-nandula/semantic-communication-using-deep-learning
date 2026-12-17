@@ -417,6 +417,9 @@ class FSMSelector:
           text    -> list of N token strings
           speech  -> (num_mels, time_steps) 2-D array
         """
+        cbr = float(cbr)
+        if not math.isfinite(cbr) or not 0.0 < cbr <= 1.0:
+            raise ValueError("cbr must be finite and in (0, 1]")
         if modality == "speech" and isinstance(features, np.ndarray) and features.ndim == 2:
             N = features.shape[1]                    # time frames
             K = max(1, int(N * cbr))
@@ -481,39 +484,39 @@ class WirelessChannel:
         Returns array of same shape as input.
         """
         orig_shape = symbols.shape
+        snr_db = float(snr_db)
+        if not math.isfinite(snr_db):
+            raise ValueError("snr_db must be finite")
+        ch = str(channel_type).upper()
+        if ch not in {"AWGN", "RAYLEIGH", "RICIAN"}:
+            raise ValueError("channel_type must be AWGN, Rayleigh, or Rician")
         flat = symbols.flatten().astype(np.float32)
 
         # Unit average transmit power normalisation
         p_sig = float(np.mean(flat ** 2))
-        norm = flat / np.sqrt(p_sig) if p_sig > 1e-12 else flat.copy()
+        if p_sig <= 1e-12:
+            return np.zeros(orig_shape, dtype=np.float32)
+        norm = flat / np.sqrt(p_sig)
 
-        # Noise variance from SNR
+        # Es/N0 convention: noise power is based on pre-fading unit signal
+        # power; fading is per symbol and receiver equalization assumes perfect CSI.
         noise_var = 10.0 ** (-snr_db / 10.0)
-        noise = np.random.normal(0.0, np.sqrt(noise_var), size=norm.shape)
-
-        ch = channel_type.upper()
-
-        if ch == "AWGN":
-            rx = norm + noise
-
-        elif ch == "RAYLEIGH":
-            # Flat Rayleigh fading: h ~ CN(0,1), |h|^2 ~ Exp(1)
-            h_r = np.random.normal(0.0, 1.0 / math.sqrt(2))
-            h_i = np.random.normal(0.0, 1.0 / math.sqrt(2))
-            h_mag = math.sqrt(h_r**2 + h_i**2)
-            # Apply fading then ZF equalization
-            rx = (norm * h_mag + noise) / max(h_mag, 1e-3)
-
+        noise = math.sqrt(noise_var / 2.0) * (
+            np.random.normal(size=norm.shape) + 1j * np.random.normal(size=norm.shape))
+        tx = norm.astype(np.complex64)
+        if ch == "RAYLEIGH":
+            h = (np.random.normal(0.0, 1.0 / math.sqrt(2), size=norm.shape)
+                 + 1j * np.random.normal(0.0, 1.0 / math.sqrt(2), size=norm.shape))
         elif ch == "RICIAN":
-            # Rician K = 4 (moderate line-of-sight)
-            K = 4.0
-            s_los = math.sqrt(K / (K + 1))
-            s_nlos = math.sqrt(1.0 / (K + 1)) * float(np.random.rayleigh(scale=1.0))
-            h_tot = s_los + s_nlos
-            rx = (norm * h_tot + noise) / max(h_tot, 1e-3)
-
+            k_factor = 4.0
+            sigma = math.sqrt(1.0 / (2.0 * (k_factor + 1.0)))
+            h = (math.sqrt(k_factor / (k_factor + 1.0))
+                 + np.random.normal(0.0, sigma, size=norm.shape)
+                 + 1j * np.random.normal(0.0, sigma, size=norm.shape))
         else:
-            rx = norm + noise
+            h = np.ones(norm.shape, dtype=np.complex64)
+        rx_complex = (tx * h + noise) / np.where(np.abs(h) < 1e-8, 1e-8 + 0j, h)
+        rx = rx_complex.real
 
         # Restore original power scale
         if p_sig > 1e-12:
@@ -596,7 +599,7 @@ class DemoVisualizer:
                 idx += 1
         axes[1].imshow(fsm_vis)
         axes[1].set_title(
-            f"2. {fsm_label}Saliency (CBR={cbr:.2f} | {int(cbr*100)}% Kept)",
+            f"2. {fsm_label}Visual-only proxy mask (CBR={cbr:.2f})",
             color='#c084fc', fontsize=12, fontweight='bold', pad=10)
         axes[1].axis('off')
 
@@ -624,7 +627,7 @@ class DemoVisualizer:
         axes[2].axis('off')
 
         metrics_text = (f"PSNR: {psnr:.2f} dB  |  SSIM (windowed): {ssim:.4f}  |"
-                        f"  Bandwidth Saved: {(1-cbr)*100:.0f}%  |  Channel: {channel_type}")
+                        f"  Proxy overlay CBR: {cbr:.2f}  |  Channel: {channel_type}")
         fig.suptitle(
             f"U-DeepSC Semantic Vision Communication Demonstration\n{metrics_text}",
             color='#f8fafc', fontsize=13, fontweight='bold', y=0.96)
@@ -651,7 +654,7 @@ class DemoVisualizer:
 
         axes[1].imshow(rx_spec, aspect='auto', origin='lower', cmap='magma')
         axes[1].set_title(
-            f"Received ({channel_type} @ {snr:.1f} dB | CBR={cbr:.2f})",
+            f"Received ({channel_type} @ {snr:.1f} dB | requested CBR={cbr:.2f})",
             color='#4ade80', fontsize=11)
         axes[1].set_xlabel("Time Frames", color='#94a3b8')
 
@@ -663,7 +666,7 @@ class DemoVisualizer:
         fig.suptitle(
             f"U-DeepSC Speech Spectrogram Transmission\n"
             f"Spectrogram PSNR: {psnr_spec:.2f} dB  |  MSE: {mse_spec:.5f}  |"
-            f"  Bandwidth Saved: {(1-cbr)*100:.0f}%",
+            f"  Requested CBR: {cbr:.2f}",
             color='#38bdf8', fontsize=12, fontweight='bold')
 
         plt.tight_layout()
@@ -758,11 +761,13 @@ class DemoVisualizer:
                      color='#f8fafc', fontsize=10, family='monospace', verticalalignment='center', wrap=True)
         axes[1].axis('off')
 
-        # 3. Speech Sentiment (msa)
+        # 3. Speech MSA availability; no score is fabricated for speech-only input.
         axes[2].set_facecolor('#111827')
-        axes[2].set_title("Speech Task ('msa')\n[Original Paper CMU-MOSEI]",
+        axes[2].set_title("Speech Task ('msa')\ninput requirement status",
                           color='#34d399', fontsize=11, fontweight='bold')
-        axes[2].text(0.05, 0.5, f"Task: Acoustic Sentiment ('msa')\n74-dim CMU-MOSEI features\n\nPredicted Score: {speech_score:+.2f} / 3.0\n\n[Base Paper Design]:\nTask-oriented classification\nNO speech reconstruction",
+        speech_status = (f"Predicted score: {speech_score:+.2f} / 3.0" if speech_score is not None
+                         else "Sentiment score unavailable\nRequires aligned multimodal MSA features")
+        axes[2].text(0.05, 0.5, f"Task: Acoustic Sentiment ('msa')\n\n{speech_status}\n\nNo speech-only sentiment result is inferred from the reconstruction head.",
                      color='#f8fafc', fontsize=10, family='monospace', verticalalignment='center', wrap=True)
         axes[2].axis('off')
 
@@ -788,7 +793,7 @@ class BaselineClassifier:
     SST2_CLASSES = ["Negative", "Positive"]
 
     @staticmethod
-    def infer_image_class(img_path, snr_db=10.0, channel_type="AWGN", model=None):
+    def infer_image_class(img_path, snr_db=10.0, channel_type="AWGN", cbr=None, model=None):
         """
         Classifies image using real U-DeepSC neural forward pass ('imgc').
         Returns (predicted_class_name, confidence, class_probabilities).
@@ -811,7 +816,9 @@ class BaselineClassifier:
                 model.eval()
                 with torch.no_grad():
                     snr_t = torch.tensor([float(snr_db)], dtype=torch.float32, device=device)
-                    out = model(img=tensor_img.to(device), ta_perform='imgc', test_snr=snr_t)
+                    out = model(img=tensor_img.to(device), ta_perform='imgc', test_snr=snr_t,
+                                channel_type=channel_type, cbr=cbr)
+                    NeuralReconstructionEngine._report_transmission(out)
                     logits = out['outputs'].squeeze().cpu().numpy()[:10]
                     exp_l = np.exp(logits - np.max(logits))
                     probs = exp_l / np.sum(exp_l)
@@ -831,7 +838,7 @@ class BaselineClassifier:
         return BaselineClassifier.CIFAR10_CLASSES[pred_idx], float(probs[pred_idx]), probs
 
     @staticmethod
-    def infer_text_sentiment(text, snr_db=10.0, channel_type="AWGN", model=None):
+    def infer_text_sentiment(text, snr_db=10.0, channel_type="AWGN", cbr=None, model=None):
         """
         Classifies SST-2 sentiment (Negative/Positive) via real U-DeepSC forward pass ('textc').
         """
@@ -853,7 +860,9 @@ class BaselineClassifier:
                 model.eval()
                 with torch.no_grad():
                     snr_t = torch.tensor([float(snr_db)], dtype=torch.float32, device=device)
-                    out = model(text=token_ids, ta_perform='textc', test_snr=snr_t)
+                    out = model(text=token_ids, ta_perform='textc', test_snr=snr_t,
+                                channel_type=channel_type, cbr=cbr)
+                    NeuralReconstructionEngine._report_transmission(out)
                     logits = out['outputs'].squeeze().cpu().numpy()[:2]
                     exp_l = np.exp(logits - np.max(logits))
                     probs = exp_l / np.sum(exp_l)
@@ -871,37 +880,13 @@ class BaselineClassifier:
         return pred, float(conf), np.array([1.0 - prob_pos, prob_pos])
 
     @staticmethod
-    def infer_acoustic_sentiment(speech_input=None, snr_db=10.0, channel_type="AWGN", model=None):
+    def infer_acoustic_sentiment(speech_input=None, snr_db=10.0, channel_type="AWGN", cbr=None, model=None):
         """
-        Estimates acoustic sentiment score [-3.0, +3.0] using acoustic features or neural model.
+        The speech-only demo cannot run the MSA task: that model path requires the
+        aligned multimodal MSA sample and pre-extracted feature tensors. Do not
+        interpret the speech-reconstruction head as a sentiment predictor.
         """
-        if model is None:
-            model, _ = load_udeepsc_model()
-
-        if model is not None:
-            try:
-                import torch
-                device = next(model.parameters()).device
-                sp = SpeechProcessor(num_mels=80, time_steps=128)
-                if speech_input and os.path.exists(str(speech_input)):
-                    spec = sp.load_or_generate_spectrogram(str(speech_input))
-                else:
-                    spec = sp.load_or_generate_spectrogram(None)
-                spec_tensor = torch.tensor(spec.T, dtype=torch.float32, device=device).unsqueeze(0)
-                model.eval()
-                with torch.no_grad():
-                    snr_t = torch.tensor([float(snr_db)], dtype=torch.float32, device=device)
-                    out = model(speech=spec_tensor, ta_perform='sper', test_snr=snr_t)
-                    latent = out['outputs'].squeeze().cpu().numpy()
-                    score = float(np.tanh(np.mean(latent)) * 2.5)
-                    return float(np.clip(score, -3.0, 3.0))
-            except Exception as e:
-                warnings.warn(f"[BaselineClassifier] Neural speech sentiment inference error: {e}")
-
-        true_score = 1.25
-        snr_lin = 10.0 ** (float(snr_db) / 10.0)
-        noise = np.random.normal(0, 1.0 / np.sqrt(max(snr_lin, 1e-4)))
-        return float(np.clip(true_score + noise, -3.0, 3.0))
+        return None
 
 
 # =============================================================================
@@ -915,6 +900,17 @@ class NeuralReconstructionEngine:
       - Text Reconstruction ('textr') via Bert + Decoder + Head['textr']
       - Speech Reconstruction ('sper') via SPTEncoder_FSM + Decoder + Head['sper']
     """
+    @staticmethod
+    def _report_transmission(out):
+        stats = out.get("tx_stats", {})
+        if not stats:
+            raise RuntimeError("Model did not report selected-token transmission statistics")
+        for modality, item in stats.items():
+            print(f"[*] Learned FSM transmission ({modality}): "
+                  f"{item['selected_tokens']} encoded tokens ({item['candidate_tokens']} candidate tokens, "
+                  f"measured CBR={item['measured_cbr']:.3f}), {item['qam_symbols']} QAM symbols, "
+                  f"{item['bits']} uncoded bits")
+
     @staticmethod
     def reconstruct_image(orig_img, snr_db=10.0, channel_type="AWGN", cbr=0.5, model=None):
         """
@@ -930,33 +926,33 @@ class NeuralReconstructionEngine:
         device = next(model.parameters()).device
         model.eval()
 
+        if not 0.0 < float(cbr) <= 1.0:
+            raise ValueError("cbr must be in (0, 1]")
         H, W, _ = orig_img.shape
         pil_img = Image.fromarray((np.clip(orig_img, 0.0, 1.0) * 255.0).astype(np.uint8))
         preprocess = transforms.Compose([
             transforms.Resize((224, 224)),
             transforms.ToTensor(),
-            transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
         ])
         tensor_img = preprocess(pil_img).unsqueeze(0).to(device)
         snr_t = torch.tensor([float(snr_db)], dtype=torch.float32, device=device)
 
         with torch.no_grad():
-            out = model(img=tensor_img, ta_perform='imgr', test_snr=snr_t)
+            out = model(img=tensor_img, ta_perform='imgr', test_snr=snr_t,
+                        channel_type=channel_type, cbr=cbr)
+            NeuralReconstructionEngine._report_transmission(out)
             recon_patches = out['outputs'].squeeze(0).cpu().numpy()  # (64, 48)
 
-        # 64 patches of 4x4x3 -> (8, 8, 4, 4, 3) -> (32, 32, 3)
+        if recon_patches.ndim != 2 or recon_patches.shape[1] != 48 or recon_patches.shape[0] != 64:
+            raise ValueError(f"Expected 64 decoded 4x4 RGB patches, got {recon_patches.shape}")
+        # The trained decoder emits 64 4x4 RGB patches (32x32 native image).
         recon_32 = recon_patches.reshape(8, 8, 4, 4, 3).transpose(0, 2, 1, 3, 4).reshape(32, 32, 3)
-        recon_min, recon_max = recon_32.min(), recon_32.max()
-        if recon_max > recon_min:
-            recon_32 = (recon_32 - recon_min) / (recon_max - recon_min)
-        else:
-            recon_32 = np.clip(recon_32, 0.0, 1.0)
-
+        recon_32 = np.clip(recon_32, 0.0, 1.0)
+        metric_source = np.asarray(pil_img.resize((32, 32), Image.Resampling.BICUBIC), dtype=np.float32) / 255.0
+        psnr = VisionProcessor.calculate_psnr(metric_source, recon_32)
+        ssim = VisionProcessor.calculate_ssim(metric_source, recon_32)
         recon_pil = Image.fromarray((recon_32 * 255.0).astype(np.uint8)).resize((W, H), Image.Resampling.BICUBIC)
         recon_hd = np.array(recon_pil, dtype=np.float32) / 255.0
-
-        psnr = VisionProcessor.calculate_psnr(orig_img, recon_hd)
-        ssim = VisionProcessor.calculate_ssim(orig_img, recon_hd)
         return recon_hd, psnr, ssim
 
     @staticmethod
@@ -974,6 +970,8 @@ class NeuralReconstructionEngine:
         device = next(model.parameters()).device
         model.eval()
 
+        if not 0.0 < float(cbr) <= 1.0:
+            raise ValueError("cbr must be in (0, 1]")
         if tokenizer is not None:
             enc = tokenizer(text, max_length=66, padding='max_length', truncation=True, return_tensors='pt')
             token_ids = enc['input_ids'].to(device)
@@ -984,7 +982,9 @@ class NeuralReconstructionEngine:
 
         snr_t = torch.tensor([float(snr_db)], dtype=torch.float32, device=device)
         with torch.no_grad():
-            out = model(text=token_ids, ta_perform='textr', test_snr=snr_t)
+            out = model(text=token_ids, ta_perform='textr', test_snr=snr_t,
+                        channel_type=channel_type, cbr=cbr)
+            NeuralReconstructionEngine._report_transmission(out)
             logits = out['outputs'].squeeze(0)  # (66, 34000)
             pred_ids = logits.argmax(dim=-1).cpu().numpy()
 
@@ -1017,12 +1017,16 @@ class NeuralReconstructionEngine:
         device = next(model.parameters()).device
         model.eval()
 
+        if not 0.0 < float(cbr) <= 1.0:
+            raise ValueError("cbr must be in (0, 1]")
         # Input orig_spec: (80, 128) -> (128, 80)
         spec_t = torch.tensor(orig_spec.T, dtype=torch.float32, device=device).unsqueeze(0)
         snr_t = torch.tensor([float(snr_db)], dtype=torch.float32, device=device)
 
         with torch.no_grad():
-            out = model(speech=spec_t, ta_perform='sper', test_snr=snr_t)
+            out = model(speech=spec_t, ta_perform='sper', test_snr=snr_t,
+                        channel_type=channel_type, cbr=cbr)
+            NeuralReconstructionEngine._report_transmission(out)
             recon_t = out['outputs'].squeeze(0).cpu().numpy()  # (128, 80)
 
         recon_spec = np.clip(recon_t.T, -1.0, 1.0)  # (80, 128)
