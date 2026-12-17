@@ -2,6 +2,7 @@ import torch
 import math
 import nltk
 import torch.nn as nn
+import torch.nn.functional as F
 import sys
 
 from utils import *
@@ -20,7 +21,8 @@ def get_loss_scale_for_deepspeed(model):
 mu_record_img, mu_record_text=[],[]
 @torch.no_grad()
 def evaluate(ta_perform: str, net: torch.nn.Module, dataloader: Iterable, 
-                  device: torch.device, criterion: torch.nn.Module, print_freq=10, test_snr=10):
+                  device: torch.device, criterion: torch.nn.Module, print_freq=10, test_snr=10,
+                  channel_type="AWGN", cbr=None):
     net.eval()
     
     for snr in range(-6,10,1):
@@ -35,7 +37,8 @@ def evaluate(ta_perform: str, net: torch.nn.Module, dataloader: Iterable,
         with torch.no_grad():
             for batch_idx, (imgs, targets) in enumerate(dataloader):
                 imgs, targets = imgs.to(device), targets.to(device)
-                outputs_dict = net(img=imgs, ta_perform=ta_perform)
+                outputs_dict = net(img=imgs, ta_perform=ta_perform, test_snr=test_snr,
+                                   channel_type=channel_type, cbr=cbr)
                
                 outputs = outputs_dict['outputs']
                 rho = outputs_dict['rho']['img']
@@ -62,23 +65,25 @@ def evaluate(ta_perform: str, net: torch.nn.Module, dataloader: Iterable,
         with torch.no_grad():
             for batch_idx, (imgs, targets) in enumerate(dataloader):
                 imgs, targets = imgs.to(device), targets.to(device)
-                outputs_dict = net(img=imgs, ta_perform=ta_perform)
+                outputs_dict = net(img=imgs, ta_perform=ta_perform, test_snr=test_snr,
+                                   channel_type=channel_type, cbr=cbr)
                 outputs = outputs_dict['outputs']
                 rho = outputs_dict['rho']['img']
                 outputs = rearrange(outputs, 'b n (p c) -> b n p c', c=3)
                 outputs = rearrange(outputs, 'b (h w) (p1 p2) c -> b c (h p1) (w p2)', p1=4, p2=4, h=8, w=8)
-                loss = criterion(outputs, targets)
+                target_32 = F.interpolate(targets, size=(32, 32), mode='bilinear', align_corners=False)
+                loss = criterion(outputs, target_32)
                 batch_size = targets.shape[0]
                 ######  Predictions  ######
-                predictions = torch.chunk(outputs, chunks=outputs.size(0), dim=0)
-                targets = torch.chunk(imgs, chunks=imgs.size(0), dim=0)
+                predictions = torch.chunk(outputs.clamp(0.0, 1.0), chunks=outputs.size(0), dim=0)
+                targets = torch.chunk(target_32, chunks=imgs.size(0), dim=0)
                 psnr_vals = calc_psnr(predictions, targets)
                 psnr_list.extend(psnr_vals)
                 psnr_meter.update(torch.mean(torch.tensor(psnr_vals)).item(), n=batch_size)
                 loss_meter.update(loss.item(), 1)
                 if batch_idx % print_freq == 0:
-                    print('Test %d/%d: [loss: %.4f] [psnr: %.3f dB] [[cr ratio: %.4f]]' %(batch_idx*batch_size, 
-                            len(dataloader.dataset), loss_meter.avg, psnr_meter.avg, rho.item()))   
+                    print('Test %d/%d: [loss: %.4f] [psnr: %.3f dB] [[keep ratio: %.4f]]' %(batch_idx*batch_size,
+                            len(dataloader.dataset), loss_meter.avg, psnr_meter.avg, rho[-1].item()))
         
         test_stat = {'loss': loss_meter.avg,
             'psnr': psnr_meter.avg}  
@@ -90,7 +95,8 @@ def evaluate(ta_perform: str, net: torch.nn.Module, dataloader: Iterable,
         with torch.no_grad():
             for batch_idx, (texts, targets) in enumerate(dataloader):
                 texts, targets = texts.to(device), targets.to(device)
-                outputs_dict = net(text=texts, ta_perform=ta_perform)
+                outputs_dict = net(text=texts, ta_perform=ta_perform, test_snr=test_snr,
+                                   channel_type=channel_type, cbr=cbr)
                 outputs = outputs_dict['outputs']
                 rho = outputs_dict['rho']['text']
                 loss = criterion(outputs, targets)
@@ -107,13 +113,34 @@ def evaluate(ta_perform: str, net: torch.nn.Module, dataloader: Iterable,
             'acc': acc_meter.avg}  
         return test_stat
     
+    elif ta_perform.startswith('textr'):
+        loss_meter = AverageMeter()
+        bleu_meter = AverageMeter()
+        with torch.no_grad():
+            for batch_idx, (texts, targets) in enumerate(dataloader):
+                texts, targets = texts.to(device), targets.to(device)
+                outputs = net(text=texts, ta_perform=ta_perform, test_snr=test_snr,
+                              channel_type=channel_type, cbr=cbr)['outputs']
+                token_targets = targets[:, 1:]
+                seq_len = min(outputs.shape[1], token_targets.shape[1])
+                token_loss = sum(criterion(outputs[:, i], token_targets[:, i]) for i in range(seq_len))
+                predictions = outputs[:, :seq_len].argmax(dim=-1).detach().cpu()
+                references = token_targets[:, :seq_len].detach().cpu()
+                pred_sentences = tokens2sentence(predictions)
+                ref_sentences = tokens2sentence(references)
+                batch_bleu = computebleu(pred_sentences, ref_sentences) / max(len(pred_sentences), 1)
+                loss_meter.update(token_loss.item(), n=texts.shape[0])
+                bleu_meter.update(batch_bleu, n=texts.shape[0])
+        return {'loss': loss_meter.avg, 'bleu': bleu_meter.avg}
+
     elif ta_perform.startswith('sper'):
         loss_meter = AverageMeter()
         psnr_meter = AverageMeter()
         with torch.no_grad():
             for batch_idx, (speeches, targets) in enumerate(dataloader):
                 speeches, targets = speeches.to(device), targets.to(device)
-                outputs_dict = net(speech=speeches, ta_perform=ta_perform, test_snr=test_snr)
+                outputs_dict = net(speech=speeches, ta_perform=ta_perform, test_snr=test_snr,
+                                   channel_type=channel_type, cbr=cbr)
                 outputs = outputs_dict['outputs']
                 rho = outputs_dict['rho']['spe']
                 loss = criterion(outputs, targets)
@@ -190,6 +217,7 @@ def train_class_batch_uni(ta_perform, model, sel_batch, targets, criterion):
         loss = criterion[ta_perform](outputs, targets, ta_perform) * 1  
     elif ta_perform.startswith('imgr'):
         outputs = model(img=imgs, ta_perform=ta_perform) 
+        targets = F.interpolate(targets, size=(32, 32), mode='bilinear', align_corners=False)
         targets = rearrange(targets, 'b c (h p1) (w p2) -> b (h w) (p1 p2 c)', p1=4, p2=4)
         loss = criterion[ta_perform](outputs, targets, ta_perform) * 300
     elif ta_perform.startswith('textc'):
@@ -315,8 +343,9 @@ def train_epoch_uni(model: torch.nn.Module, criterion: dict,
         elif ta.startswith('imgr'):
             outputs = rearrange(outputs, 'b n (p c) -> b n p c', c=3)
             outputs = rearrange(outputs, 'b (h w) (p1 p2) c -> b c (h p1) (w p2)', p1=4, p2=4, h=8, w=8)
-            tr_imgs = torch.tensor((imgs*255).detach().cpu().numpy().astype(int).clip(0,255)).float()
-            re_imgs = torch.tensor((outputs*255).detach().cpu().numpy().astype(int).clip(0,255)).float()
+            target_32 = F.interpolate(imgs, size=(32, 32), mode='bilinear', align_corners=False)
+            tr_imgs = (target_32.clamp(0.0, 1.0) * 255.0).detach()
+            re_imgs = (outputs.clamp(0.0, 1.0) * 255.0).detach()
             mse_cal = nn.MSELoss()
             psnr_meter.update(10 * math.log10(255.0**2/(mse_cal(tr_imgs, re_imgs))), n=1)
             loss_meter_dict[ta].update(loss_value, 1)

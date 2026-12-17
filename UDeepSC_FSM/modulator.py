@@ -95,7 +95,7 @@ def qam_demapper(syms, demap_table):
     return bits
 
 
-def channel_Awgn(tx_signal, snr, output_power=False):
+def channel_Awgn(tx_signal, snr, output_power=False, reference_power=None):
     """
         AWGN channel model.
 
@@ -108,8 +108,12 @@ def channel_Awgn(tx_signal, snr, output_power=False):
         -------
         bits: array(num_bit, ). Demodulated bits.
     """
-    signal_power = np.mean(abs(tx_signal ** 2))
-    # print(signal_power)
+    snr = float(snr)
+    if not math.isfinite(snr):
+        raise ValueError("snr must be finite")
+    signal_power = float(np.mean(np.abs(tx_signal) ** 2)) if reference_power is None else float(reference_power)
+    if not np.isfinite(signal_power) or signal_power < 0:
+        raise ValueError("reference_power must be a finite, non-negative value")
     n_var = signal_power * 10 ** (- snr / 10)  # calculate noise power based on signal power and SNR
     if output_power:
         print(f"RX Signal power: {signal_power: .4f}. Noise power: {n_var: .4f}")
@@ -131,14 +135,13 @@ def channel_Rayleigh(tx_signal, snr, output_power=False):
         -------
         bits: array(num_bit, ). Demodulated bits.
     """
-    shape = tx_signal.shape
+    signal_power = float(np.mean(np.abs(tx_signal) ** 2))
     sigma = math.sqrt(1 / 2)
-    H = np.random.normal(0.0, sigma, size=shape) + 1j * np.random.normal(0.0, sigma, size=shape)
-    Tx_sig = tx_signal * H
-    Rx_sig = channel_Awgn(Tx_sig, snr, output_power=output_power)
-    # Channel estimation
-    Rx_sig = Rx_sig / H
-    return Rx_sig
+    h = np.random.normal(0.0, sigma, size=tx_signal.shape) + 1j * np.random.normal(0.0, sigma, size=tx_signal.shape)
+    faded = tx_signal * h
+    rx = channel_Awgn(faded, snr, output_power=output_power, reference_power=signal_power)
+    # Perfect-CSI zero-forcing equalization is assumed in this simulation.
+    return rx / np.where(np.abs(h) < 1e-8, 1e-8 + 0j, h)
 
 
 def channel_Rician(tx_signal, snr, output_power=False, K=1):
@@ -154,15 +157,17 @@ def channel_Rician(tx_signal, snr, output_power=False, K=1):
         -------
         bits: array(num_bit, ). Demodulated bits.
     """
-    shape = tx_signal.shape
-    mean = math.sqrt(K / (K + 1))
-    std = math.sqrt(1 / (K + 1))
-    H = np.random.normal(mean, std, size=shape) + 1j * np.random.normal(mean, std, size=shape)
-    Tx_sig = tx_signal * H
-    Rx_sig = channel_Awgn(Tx_sig, snr, output_power=output_power)
-    # Channel estimation
-    Rx_sig = Rx_sig / H
-    return Rx_sig
+    if K < 0:
+        raise ValueError("Rician K must be non-negative")
+    signal_power = float(np.mean(np.abs(tx_signal) ** 2))
+    los = math.sqrt(K / (K + 1))
+    sigma = math.sqrt(1 / (2 * (K + 1)))
+    h = (los + np.random.normal(0.0, sigma, size=tx_signal.shape)
+         + 1j * np.random.normal(0.0, sigma, size=tx_signal.shape))
+    faded = tx_signal * h
+    rx = channel_Awgn(faded, snr, output_power=output_power, reference_power=signal_power)
+    # Perfect-CSI zero-forcing equalization is assumed in this simulation.
+    return rx / np.where(np.abs(h) < 1e-8, 1e-8 + 0j, h)
 
 
 def bit_error_rate(tx_bits, rx_bits):

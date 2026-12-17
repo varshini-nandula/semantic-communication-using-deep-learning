@@ -537,6 +537,20 @@ class rho_function(nn.Module):
         x = self.f4(x)
         return x
 
+
+def requested_base_keep_ratio(target_cbr, num_fsm, device):
+    """Convert a requested final token CBR to the per-stage FSM base ratio.
+
+    The current encoder applies ratios r**1, r**2, ..., r**N at N stages,
+    so the nominal cumulative keep fraction is r**(N*(N+1)/2).
+    """
+    cbr = float(target_cbr)
+    if not math.isfinite(cbr) or not 0.0 < cbr <= 1.0:
+        raise ValueError("cbr must be finite and in (0, 1]")
+    exponent = num_fsm * (num_fsm + 1) / 2
+    return torch.tensor(cbr ** (1.0 / exponent), dtype=torch.float32, device=device)
+
+
 class ViTEncoder_FSM(nn.Module):
     """ Vision Transformer with FIM
     """
@@ -622,7 +636,7 @@ class ViTEncoder_FSM(nn.Module):
     def no_weight_decay(self):
         return {'pos_embed', 'cls_token'}
 
-    def forward(self, x, ta_perform, noise_std):
+    def forward(self, x, ta_perform, noise_std, target_cbr=None):
         if ta_perform.startswith('vqa'):
             x = self.linear_embed_vqa(x)
             batch_size = x.shape[0]
@@ -652,15 +666,16 @@ class ViTEncoder_FSM(nn.Module):
         prev_m = torch.ones(batch_size, mask_num, 1, dtype=x.dtype, device=device)    
         noise_feature = self.noise_func(noise_std)    
           
-        rho = self.RHO_Dict[ta_perform](noise_std)
+        rho = (requested_base_keep_ratio(target_cbr, self.num_FSM, device)
+               if target_cbr is not None else self.RHO_Dict[ta_perform](noise_std))
         # rho = torch.tensor(get_rate_table(noise_std, ta_perform))
         # rho = torch.tensor(0.7)
         rho_list = [rho**(i+1) for i in range(self.num_FSM)]
         for d in range(self.depth-self.num_FSM,self.depth):
             index = d-self.depth+self.num_FSM
             x, curr_m = self.FSM_Dict[ta_perform][index](x, noise_feature, prev_m, num_skip=1, ratio=rho_list[index])
+            m_group.append(curr_m)
             if self.training:
-                m_group.append(curr_m)
                 cls_m = torch.ones(batch_size, 1, 1, dtype=x.dtype, device=x.device)     
                 policy = torch.cat([cls_m, curr_m], dim=1)
                 x = self.blocks[d](x, policy)
@@ -760,7 +775,7 @@ class TextEncoder_FSM(nn.Module):
     def no_weight_decay(self):
         return {'pos_embed', 'cls_token'}
 
-    def forward(self, x, ta_perform, noise_std):
+    def forward(self, x, ta_perform, noise_std, target_cbr=None):
         x = self.embeddings(x)
         batch_size = x.shape[0]
         # cls_tokens = self.cls_token[ta_perform].expand(batch_size, -1, -1).to(x.device) 
@@ -779,15 +794,16 @@ class TextEncoder_FSM(nn.Module):
         prev_m = torch.ones(batch_size, mask_num, 1, dtype=x.dtype, device=device)    
         noise_feature = self.noise_func(noise_std)
         
-        rho = self.RHO_Dict[ta_perform](noise_std)
+        rho = (requested_base_keep_ratio(target_cbr, self.num_FSM, device)
+               if target_cbr is not None else self.RHO_Dict[ta_perform](noise_std))
         # rho = torch.tensor(get_rate_table(noise_std,ta_perform))
         # rho = torch.tensor(0.7)
         rho_list = [rho**(i+1) for i in range(self.num_FSM)]
         for d in range(self.depth-self.num_FSM,self.depth):
             index = d-self.depth+self.num_FSM
             x, curr_m = self.FSM_Dict[ta_perform][index](x, noise_feature, prev_m, num_skip=1, ratio=rho_list[index])
+            m_group.append(curr_m)
             if self.training:
-                m_group.append(curr_m)
                 cls_m = torch.ones(batch_size, 1, 1, dtype=x.dtype, device=x.device)     
                 policy = torch.cat([cls_m, curr_m], dim=1)
                 x = self.blocks[d](x,policy=policy)
@@ -973,7 +989,7 @@ class SPTEncoder_FSM(nn.Module):
     def no_weight_decay(self):
         return {'pos_embed', 'cls_token'}
 
-    def forward(self, x, ta_perform, noise_std=None):
+    def forward(self, x, ta_perform, noise_std=None, target_cbr=None):
         batch_size = x.shape[0]
         device = x.device
         x = self.linear_embed(x)
@@ -1002,13 +1018,14 @@ class SPTEncoder_FSM(nn.Module):
             if noise_std is None:
                 noise_std = torch.tensor([0.1], device=device)
             noise_feature = self.noise_func(noise_std)
-            rho = self.RHO_Dict[ta_perform](noise_std)
+            rho = (requested_base_keep_ratio(target_cbr, self.num_FSM, device)
+                   if target_cbr is not None else self.RHO_Dict[ta_perform](noise_std))
             rho_list = [rho**(i+1) for i in range(self.num_FSM)]
             for d in range(self.depth - self.num_FSM, self.depth):
                 index = d - self.depth + self.num_FSM
                 x, curr_m = self.FSM_Dict[ta_perform][index](x, noise_feature, prev_m, num_skip=1, ratio=rho_list[index])
+                m_group.append(curr_m)
                 if self.training:
-                    m_group.append(curr_m)
                     cls_m = torch.ones(batch_size, 1, 1, dtype=x.dtype, device=device)
                     policy = torch.cat([cls_m, curr_m], dim=1)
                     x = self.blocks[d](x, policy)
@@ -1043,7 +1060,7 @@ M = 16  # modulation order
 channel = 'awgn'  # channel type
 mapping_table, demapping_table = qam_mod(M)
 
-def commun_sim(data_dec, snr=18, quan_bits=8):
+def commun_sim(data_dec, snr=18, quan_bits=8, channel_type="AWGN"):
     data_dec = data_dec.cpu().numpy().flatten()
     data_bin = array_to_binaryarray(data_dec, quan_bits)
 
@@ -1052,10 +1069,19 @@ def commun_sim(data_dec, snr=18, quan_bits=8):
     
     # Communication Process
     tx_symbols = qam_mapper(tx_bits, mapping_table)
-    # Wireless Channel
-    rx_symbols = channel_Awgn(tx_symbols, snr=snr)
-    # rx_symbols = channel_Rayleigh(tx_symbols, snr=snr)
-    # rx_symbols = channel_Rician(tx_symbols, snr=snr)
+    # Wireless channel: SNR is Es/N0 in dB and fading uses perfect-CSI ZF.
+    channel_name = str(channel_type).upper()
+    channel_fn = {
+        "AWGN": channel_Awgn,
+        "RAYLEIGH": channel_Rayleigh,
+        "RICIAN": channel_Rician,
+    }.get(channel_name)
+    if channel_fn is None:
+        raise ValueError(f"Unsupported channel_type {channel_type!r}; choose AWGN, Rayleigh, or Rician")
+    snr_value = float(snr.detach().cpu().reshape(-1)[0]) if torch.is_tensor(snr) else float(snr)
+    if not math.isfinite(snr_value):
+        raise ValueError("snr must be finite")
+    rx_symbols = channel_fn(tx_symbols, snr=snr_value)
     # M-QAM Demodulation
     rx_bits = qam_demapper(rx_symbols, demapping_table)
     rx_bits = rx_bits[: len(tx_bits)]
@@ -1086,7 +1112,7 @@ class VectorQuantizer(nn.Module):
         self.embedding = nn.Embedding(self.K, self.D)
         self.embedding.weight.data.uniform_(-1 / self.K, 1 / self.K)
 
-    def forward(self, latents, snr=5):
+    def forward(self, latents, snr=5, channel_type="AWGN"):
         latents = latents # [B x L x D]
         latents_shape = latents.shape
         flat_latents = latents.view(-1, self.D)  # [BL x D]
@@ -1099,7 +1125,8 @@ class VectorQuantizer(nn.Module):
         # Get the encoding that has the min distance
         encoding_inds = torch.argmin(dist, dim=1).unsqueeze(1)  # [BL, 1]
         shape = encoding_inds.shape
-        Rx_signal = commun_sim(encoding_inds, snr=snr, quan_bits=self.quan_bits)
+        Rx_signal = commun_sim(encoding_inds, snr=snr, quan_bits=self.quan_bits,
+                               channel_type=channel_type)
 
         device = latents.device
         encoding_inds = torch.from_numpy(Rx_signal).to(device).reshape(shape)

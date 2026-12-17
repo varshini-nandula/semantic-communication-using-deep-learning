@@ -135,7 +135,24 @@ class UDeepSC(nn.Module):
     def no_weight_decay(self):
         return {'pos_embed', 'cls_token', 'mask_token'}
 
-    def forward(self, text=None, img=None, speech=None, ta_perform=None, test_snr=torch.FloatTensor([12])):
+    def forward(self, text=None, img=None, speech=None, ta_perform=None,
+                test_snr=torch.FloatTensor([12]), channel_type="AWGN", cbr=None):
+        if ta_perform not in self.task_dict:
+            raise ValueError(f"Unsupported ta_perform {ta_perform!r}; expected one of {tuple(self.task_dict.keys())}")
+        if not isinstance(channel_type, str) or channel_type.upper() not in {"AWGN", "RAYLEIGH", "RICIAN"}:
+            raise ValueError("channel_type must be AWGN, Rayleigh, or Rician")
+        if ta_perform.startswith("img") and img is None:
+            raise ValueError(f"Task {ta_perform!r} requires an image tensor")
+        if ta_perform.startswith("text") and text is None:
+            raise ValueError(f"Task {ta_perform!r} requires a token tensor")
+        if ta_perform.startswith("spe") and speech is None:
+            raise ValueError(f"Task {ta_perform!r} requires a speech feature tensor")
+        if ta_perform.startswith("vqa") and (img is None or text is None):
+            raise ValueError("Task 'vqa' requires both image and text tensors")
+        if ta_perform.startswith("msa") and (img is None or text is None or speech is None):
+            raise ValueError("Task 'msa' requires image, text, and speech tensors")
+        if cbr is not None and (not math.isfinite(float(cbr)) or not 0.0 < float(cbr) <= 1.0):
+            raise ValueError("cbr must be finite and in (0, 1]")
         device = next(self.parameters()).device
         if self.training:
             noise_snr, noise_std = noise_gen(self.training)
@@ -146,7 +163,20 @@ class UDeepSC(nn.Module):
             noise_std = noise_std.to(device)
         # noise_snr, noise_std = noise_gen(self.training)
         # noise_std, noise_snr = noise_std.cuda(), noise_snr.cpu().item()
-        m_dict, rho_dict, codebook_loss = {},{},{}
+        m_dict, rho_dict, codebook_loss, tx_stats = {}, {}, {}, {}
+
+        def quantize(modality, latents, candidate_tokens):
+            quantized, vq_loss = self.codebook[modality](latents, noise_snr, channel_type)
+            # One quantized index is emitted per latent token; the 4-bit index
+            # maps to one 16-QAM symbol in commun_sim.
+            tx_stats[modality] = {
+                "selected_tokens": int(latents.shape[1]),
+                "candidate_tokens": int(candidate_tokens),
+                "measured_cbr": float(max(latents.shape[1] - 1, 0) / max(candidate_tokens, 1)),
+                "qam_symbols": int(latents.shape[0] * latents.shape[1]),
+                "bits": int(latents.shape[0] * latents.shape[1] * self.bit_per_digit),
+            }
+            return quantized, vq_loss
 
     
         
@@ -156,35 +186,35 @@ class UDeepSC(nn.Module):
 
         ######  Compute the encoder and mapping pof codebook
         if ta_perform.startswith('text'):
-            x_text, m_dict['text'], rho_dict['text'] = self.text_encoder(text, ta_perform, noise_std)
-            x_text, codebook_loss['text'] = self.codebook['text'](x_text, noise_snr)
+            x_text, m_dict['text'], rho_dict['text'] = self.text_encoder(text, ta_perform, noise_std, cbr)
+            x_text, codebook_loss['text'] = quantize('text', x_text, text.shape[1])
             x_text = self.text_channel_to_decoder(x_text) 
         elif ta_perform.startswith('img'):
-            x_img, m_dict['img'], rho_dict['img'] = self.img_encoder(img, ta_perform, noise_std)
-            x_img, codebook_loss['img'] = self.codebook['img'](x_img, noise_snr)
+            x_img, m_dict['img'], rho_dict['img'] = self.img_encoder(img, ta_perform, noise_std, cbr)
+            x_img, codebook_loss['img'] = quantize('img', x_img, self.img_encoder.patch_embed.num_patches + 1)
             x_img = self.img_channel_to_decoder(x_img)
         elif ta_perform.startswith('spe'):
-            x_spe, m_dict['spe'], rho_dict['spe'] = self.spe_encoder(speech, ta_perform, noise_std)
-            x_spe, codebook_loss['spe'] = self.codebook['spe'](x_spe, noise_snr)
+            x_spe, m_dict['spe'], rho_dict['spe'] = self.spe_encoder(speech, ta_perform, noise_std, cbr)
+            x_spe, codebook_loss['spe'] = quantize('spe', x_spe, speech.shape[1] + 1)
             x_spe = self.spe_channel_to_decoder(x_spe)
         elif ta_perform.startswith('vqa'):
-            x_text, m_dict['text'], rho_dict['text'] = self.text_encoder(text, ta_perform, noise_std)
-            x_text, codebook_loss['text'] = self.codebook['text'](x_text, noise_snr)
+            x_text, m_dict['text'], rho_dict['text'] = self.text_encoder(text, ta_perform, noise_std, cbr)
+            x_text, codebook_loss['text'] = quantize('text', x_text, text.shape[1])
             x_text = self.text_channel_to_decoder(x_text) 
-            x_img, m_dict['img'], rho_dict['img'] = self.img_encoder(img, ta_perform, noise_std)
-            x_img, codebook_loss['img'] = self.codebook['img'](x_img, noise_snr)
+            x_img, m_dict['img'], rho_dict['img'] = self.img_encoder(img, ta_perform, noise_std, cbr)
+            x_img, codebook_loss['img'] = quantize('img', x_img, self.img_encoder.patch_embed.num_patches + 1)
             x_img = self.img_channel_to_decoder(x_img)
         elif ta_perform.startswith('msa'):
-            x_text, m_dict['text'], rho_dict['text'] = self.text_encoder(text, ta_perform, noise_std)
-            x_text, codebook_loss['text'] = self.codebook['text'](x_text, noise_snr)
+            x_text, m_dict['text'], rho_dict['text'] = self.text_encoder(text, ta_perform, noise_std, cbr)
+            x_text, codebook_loss['text'] = quantize('text', x_text, text.shape[1])
             x_text = self.text_channel_to_decoder(x_text) 
-            x_img, m_dict['img'], rho_dict['img'] = self.img_encoder(img, ta_perform, noise_std)
-            x_img, codebook_loss['img'] = self.codebook['img'](x_img, noise_snr)
+            x_img, m_dict['img'], rho_dict['img'] = self.img_encoder(img, ta_perform, noise_std, cbr)
+            x_img, codebook_loss['img'] = quantize('img', x_img, self.img_encoder.patch_embed.num_patches + 1)
             x_img = self.img_channel_to_decoder(x_img)
             if speech is not None:
-                x_spe, m_dict['spe'], rho_dict['spe'] = self.spe_encoder(speech, ta_perform, noise_std)
+                x_spe, m_dict['spe'], rho_dict['spe'] = self.spe_encoder(speech, ta_perform, noise_std, cbr)
                 x_spe = x_spe[:, 0:-1, :]
-                x_spe, codebook_loss['spe'] = self.codebook['spe'](x_spe, noise_snr)
+                x_spe, codebook_loss['spe'] = quantize('spe', x_spe, speech.shape[1] + 1)
                 x_spe = self.spe_channel_to_decoder(x_spe)
             
  
@@ -238,7 +268,8 @@ class UDeepSC(nn.Module):
             x = self.head[ta_perform](x.mean(1))
         if ta_perform.startswith('vqa'):
             x = self.sigmoid_layer(x)
-        return (x, m_dict, rho_dict, codebook_loss) if self.training else {'outputs': x, 'rho': rho_dict, 'mask': m_dict}
+        return ((x, m_dict, rho_dict, codebook_loss) if self.training else
+                {'outputs': x, 'rho': rho_dict, 'mask': m_dict, 'tx_stats': tx_stats})
 
 
 

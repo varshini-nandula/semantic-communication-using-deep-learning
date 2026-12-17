@@ -12,7 +12,7 @@ from base_args import get_args
 from optim_factory import create_optimizer
 from utils import NativeScalerWithGradNormCount as NativeScaler
 from utils import get_model, sel_criterion_train, sel_criterion_test, load_checkpoint
-from datasets import build_dataset_train, build_dataset_test, BatchSchedulerSampler, collate_fn, build_dataloader
+from datasets import build_dataset_train, build_dataset_test, BatchSchedulerSampler, collate_fn, build_dataloader, validate_task_configuration
 
 ############################################################
 def seed_initial(seed=0):
@@ -25,6 +25,7 @@ def seed_initial(seed=0):
     torch.backends.cudnn.deterministic = True
 
 def main(args):
+    ta_sel = validate_task_configuration(args)
     ### Configuration
     utils.init_distributed_mode(args)
     device = torch.device(args.device)
@@ -47,7 +48,6 @@ def main(args):
     print("------------------------------------------------------")
     ############## Get the data and dataloader
     
-    ta_sel = [t.strip() for t in args.ta_sel.split(',') if t.strip()] if args.ta_sel else ['imgc', 'textc']
     print(f"[*] Selected Tasks for Training: {ta_sel}")
     trainset_group = build_dataset_train(is_train=True, ta_sel=ta_sel, args=args)
     trainloader_group = build_dataloader(ta_sel,trainset_group, args=args)
@@ -107,7 +107,8 @@ def main(args):
         if args.ta_perform.startswith('img') or args.ta_perform.startswith('text'):
             test_stats = evaluate(ta_perform=args.ta_perform, 
                                 net=model, dataloader=dataloader_val, 
-                                device=device, criterion=criterion_test)
+                                device=device, criterion=criterion_test,
+                                channel_type=args.channel_type, cbr=args.cbr)
             if args.ta_perform.startswith('imgc') or args.ta_perform.startswith('textc'):
                 print(f"Accuracy of the network on the {len(valset)} test samples: {test_stats['acc']*100:.3f}")
             elif args.ta_perform.startswith('imgr'):
@@ -119,6 +120,11 @@ def main(args):
                                 net=model, dataloader=dataloader_val, 
                                 device=device, criterion=criterion_test)
             print(f"Accuracy of the network on the {len(valset)} test samples: {test_stats['acc']*100:.3f}")
+        elif args.ta_perform.startswith('sper'):
+            test_stats = evaluate(ta_perform=args.ta_perform, net=model, dataloader=dataloader_val,
+                                  device=device, criterion=criterion_test,
+                                  channel_type=args.channel_type, cbr=args.cbr)
+            print(f"Average mel PSNR on the {len(valset)} held-out samples: {test_stats['psnr']:.3f} dB")
         
         elif args.ta_perform.startswith('vqa'):
             test_stats = evaluate_vqa(ta_perform=args.ta_perform, 
@@ -160,11 +166,16 @@ def main(args):
             if args.ta_perform.startswith('img') or args.ta_perform.startswith('text'):
                 test_stats = evaluate(ta_perform=args.ta_perform, 
                                     net=model, dataloader=dataloader_val, 
-                                    device=device, criterion=criterion_test)
+                                    device=device, criterion=criterion_test,
+                                    channel_type=args.channel_type, cbr=args.cbr)
             elif args.ta_perform.startswith('vqa'):
                 test_stats = evaluate_vqa(ta_perform=args.ta_perform, 
                                     net=model, dataloader=dataloader_val, 
                                     device=device, criterion=criterion_test)
+            elif args.ta_perform.startswith('sper') or args.ta_perform.startswith('textr'):
+                test_stats = evaluate(ta_perform=args.ta_perform, net=model, dataloader=dataloader_val,
+                                      device=device, criterion=criterion_test,
+                                      channel_type=args.channel_type, cbr=args.cbr)
             else:
                 test_stats = evaluate_msa(ta_perform=args.ta_perform, 
                                     net=model, dataloader=dataloader_val, 
@@ -177,6 +188,8 @@ def main(args):
                 print(f"Average BLEU on the {len(valset)} test samples: {test_stats['bleu']:.3f}")
             elif args.ta_perform.startswith('msa'):
                 print(f"Accuracy of the network on the {len(valset)} test samples: {test_stats['acc']*100:.3f}")
+            elif args.ta_perform.startswith('sper'):
+                print(f"Average mel PSNR on the {len(valset)} held-out samples: {test_stats['psnr']:.3f} dB")
             elif args.ta_perform.startswith('vqa'):
                 print("Overall Accuracy is: %.02f" % (test_stats['overall']))
                 print("Per Answer Type Accuracy is the following:")
