@@ -55,36 +55,29 @@ def load_emb(w2i, path_to_embedding, embedding_size=300, embedding_vocab=2196017
 
 class MOSI():
     def __init__(self, config):
-        if config.sdk_dir is None:
-            print("SDK path is not specified! Please specify first in constants/paths.py")
-            exit(0)
-        else:
-            sys.path.append(str(config.sdk_dir))
-        
+        self.config = config
         data_path = str(config.dataset_dir)
-        cache_path = data_path + '/embedding_and_mapping.pt'
+        self.splits = {}
+        for split in ("train", "dev", "test"):
+            split_path = Path(data_path) / f"{split}.pkl"
+            if split_path.is_file():
+                self.splits[split] = load_pickle(split_path)
 
-        try:
-            self.train = load_pickle(data_path + '/train.pkl')
-            self.dev = load_pickle(data_path + '/dev.pkl')
-            self.test = load_pickle(data_path + '/test.pkl')
-     
-        except:
-            print('error')
-            pass
-
-    def get_data(self, is_train):
-        if is_train:
-            return self.train
-        else:              
-            return self.test
+    def get_data(self, split):
+        if split not in self.splits:
+            available = sorted(self.splits)
+            raise FileNotFoundError(
+                f"MSA split {split!r} is unavailable under {self.config.dataset_dir}; "
+                f"found splits: {available}"
+            )
+        return self.splits[split]
 
 
 class MSA(Dataset):
-    def __init__(self, config, train=True):
+    def __init__(self, config, train=True, split=None):
         dataset = MOSI(config)
- 
-        self.data = dataset.get_data(train)
+        self.split = split or ("train" if train else "dev")
+        self.data = dataset.get_data(self.split)
         self.len = len(self.data)
 
         config.visual_size = self.data[0][0][1].shape[1]
@@ -99,18 +92,15 @@ class MSA(Dataset):
 
 
 class Config_MSA(object):
-    def __init__(self,):
+    def __init__(self, dataset="mosei", data_root=None, sdk_dir=None):
         project_dir = Path(__file__).resolve().parent.parent
-        sdk_dir = project_dir.joinpath('/home/hqyyqh888/SemanRes2/MSA/CMU-MultimodalSDK/')
-        data_dir = project_dir.joinpath('data/msadata')
+        data_dir = Path(data_root) if data_root else project_dir.joinpath('data/msadata')
         data_dict = {'mosi': data_dir.joinpath('MOSI'), 'mosei': data_dir.joinpath(
             'MOSEI'), 'ur_funny': data_dir.joinpath('UR_FUNNY')}
-        word_emb_path = '/home/hqyyqh888/SemanRes2/MSA/MISA/glove/glove.840B.300d.txt'
-        assert(word_emb_path is not None)
-        
-        self.dataset_dir = data_dict['mosei']
-        self.sdk_dir = sdk_dir
-        self.word_emb_path = word_emb_path
+        if dataset not in data_dict:
+            raise ValueError(f"Unsupported MSA dataset {dataset!r}; choose from {sorted(data_dict)}")
+        self.dataset_dir = data_dict[dataset]
+        self.sdk_dir = Path(sdk_dir) if sdk_dir else None
         self.data_dir = self.dataset_dir
 
     def __str__(self):

@@ -94,6 +94,14 @@ def get_args():
 
     parser.add_argument('--speech_data_path', default='', type=str,
                         help='path to LibriSpeech speech dataset')
+    parser.add_argument('--msa_data_path', default='', type=str,
+                        help='root containing MOSI/MOSEI/UR_FUNNY pickle split directories')
+    parser.add_argument('--msa_dataset', default='mosei', choices=['mosi', 'mosei', 'ur_funny'],
+                        help='aligned multimodal dataset selected under msa_data_path')
+    parser.add_argument('--msa_eval_split', default='dev', choices=['dev', 'test'],
+                        help='MSA validation split; set test for final evaluation')
+    parser.add_argument('--msa_sdk_path', default='', type=str,
+                        help='optional CMU-MultimodalSDK path (not needed for prepared pickle splits)')
     parser.add_argument('--ta_perform', default='', choices=['imgc','textc', 'vqa', 'imgr', 'textr', 'msa', 'sper'],
                         type=str, help='Eval Data')
     parser.add_argument('--ta_sel', default='imgc,textc', type=str,

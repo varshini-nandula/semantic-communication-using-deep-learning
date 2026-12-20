@@ -166,8 +166,11 @@ def build_dataset_test(is_train, args):
         dataset = VQA2(config_vqa, train=is_train)
         
     elif args.ta_perform.startswith('msa'):
-        config_msa = Config_MSA()
-        dataset = MSA(config_msa, train=is_train)
+        config_msa = Config_MSA(dataset=getattr(args, 'msa_dataset', 'mosei'),
+                                data_root=getattr(args, 'msa_data_path', None),
+                                sdk_dir=getattr(args, 'msa_sdk_path', None))
+        split = 'train' if is_train else getattr(args, 'msa_eval_split', 'dev')
+        dataset = MSA(config_msa, train=is_train, split=split)
     
     elif args.ta_perform.startswith('sper'):
         speech_path = getattr(args, 'speech_data_path', getattr(args, 'data_path', 'data/'))
@@ -213,7 +216,9 @@ def build_dataset_train(is_train, ta_sel, args):
             dataset = VQA2(config_vqa, train=is_train)
             
         elif ta.startswith('msa'):
-            config_msa = Config_MSA()
+            config_msa = Config_MSA(dataset=getattr(args, 'msa_dataset', 'mosei'),
+                                    data_root=getattr(args, 'msa_data_path', None),
+                                    sdk_dir=getattr(args, 'msa_sdk_path', None))
             dataset = MSA(config_msa, train=is_train)
         
         elif ta.startswith('sper'):
