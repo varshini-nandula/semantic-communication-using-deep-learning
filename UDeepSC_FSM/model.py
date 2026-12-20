@@ -172,7 +172,14 @@ class UDeepSC(nn.Module):
             tx_stats[modality] = {
                 "selected_tokens": int(latents.shape[1]),
                 "candidate_tokens": int(candidate_tokens),
+                # Candidate tokens exclude CLS but include the task token. Keep the
+                # legacy alias while making payload and physical symbol rates explicit.
+                "payload_selected_tokens": int(max(latents.shape[1] - 1, 0)),
+                "payload_candidate_tokens": int(candidate_tokens),
+                "payload_cbr": float(max(latents.shape[1] - 1, 0) / max(candidate_tokens, 1)),
                 "measured_cbr": float(max(latents.shape[1] - 1, 0) / max(candidate_tokens, 1)),
+                "physical_candidate_tokens": int(candidate_tokens + 1),
+                "physical_symbol_ratio": float(latents.shape[1] / max(candidate_tokens + 1, 1)),
                 "qam_symbols": int(latents.shape[0] * latents.shape[1]),
                 "bits": int(latents.shape[0] * latents.shape[1] * self.bit_per_digit),
             }
@@ -195,7 +202,9 @@ class UDeepSC(nn.Module):
             x_img = self.img_channel_to_decoder(x_img)
         elif ta_perform.startswith('spe'):
             x_spe, m_dict['spe'], rho_dict['spe'] = self.spe_encoder(speech, ta_perform, noise_std, cbr)
-            x_spe, codebook_loss['spe'] = quantize('spe', x_spe, speech.shape[1] + 1)
+            # The speech task token is removed by the encoder before quantization;
+            # only the time frames are payload candidates (plus the retained CLS).
+            x_spe, codebook_loss['spe'] = quantize('spe', x_spe, speech.shape[1])
             x_spe = self.spe_channel_to_decoder(x_spe)
         elif ta_perform.startswith('vqa'):
             x_text, m_dict['text'], rho_dict['text'] = self.text_encoder(text, ta_perform, noise_std, cbr)
@@ -214,7 +223,7 @@ class UDeepSC(nn.Module):
             if speech is not None:
                 x_spe, m_dict['spe'], rho_dict['spe'] = self.spe_encoder(speech, ta_perform, noise_std, cbr)
                 x_spe = x_spe[:, 0:-1, :]
-                x_spe, codebook_loss['spe'] = quantize('spe', x_spe, speech.shape[1] + 1)
+                x_spe, codebook_loss['spe'] = quantize('spe', x_spe, speech.shape[1])
                 x_spe = self.spe_channel_to_decoder(x_spe)
             
  
