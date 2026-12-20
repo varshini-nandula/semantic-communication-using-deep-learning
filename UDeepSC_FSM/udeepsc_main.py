@@ -69,8 +69,14 @@ def main(args):
         dataloader_val = None
     
     ############################# Get the optimizer and the other training settings
-    total_batch_size = args.batch_size * args.update_freq * utils.get_world_size()
-    num_training_steps_per_epoch = args.num_samples // total_batch_size
+    if not trainloader_group:
+        raise ValueError("No training dataloaders were constructed")
+    num_batches_per_epoch = min(len(loader) for loader in trainloader_group.values())
+    num_training_steps_per_epoch = math.ceil(num_batches_per_epoch / args.update_freq)
+    if num_training_steps_per_epoch <= 0:
+        raise ValueError("Constructed training loaders contain no batches")
+    print(f"Training schedule: {num_batches_per_epoch} synchronized batches/epoch, "
+          f"{num_training_steps_per_epoch} optimizer updates/epoch")
 
     
     parameter_group = get_param_groups(model_without_ddp, args.weight_decay)
@@ -144,8 +150,6 @@ def main(args):
         if args.distributed:
             for trainloader in trainloader_group.values():
                 trainloader.sampler.set_epoch(epoch)
-        adjust_learning_rate(optimizer.param_groups, args.lr, args.min_lr, epoch, args.epochs, warmup_predictor=False, warming_up_step=0, base_multi=0.1)
-        
         train_stats = train_epoch_uni(
                 model, criterion_train, trainloader_group, optimizer, device, epoch, loss_scaler, 
                 ta_sel, args.clip_grad,  start_steps=epoch * num_training_steps_per_epoch,

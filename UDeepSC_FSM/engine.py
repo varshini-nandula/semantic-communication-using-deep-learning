@@ -269,15 +269,28 @@ def train_epoch_uni(model: torch.nn.Module, criterion: dict,
     data_iter_step = 0
     num_tasks = len(data_dict)
     data_tuple = [data_loader for data_loader in data_dict.values()]
+    total_batches = min(len(data_loader) for data_loader in data_tuple)
+    if update_freq is None or update_freq < 1:
+        raise ValueError("update_freq must be a positive integer")
     for data_batch in zip(*data_tuple):    
         step = data_iter_step // update_freq
         it = start_steps + step  
-        # if lr_schedule_values is not None or wd_schedule_values is not None and data_iter_step % update_freq == 0:
-        #     for i, param_group in enumerate(optimizer.param_groups):
-        #         if lr_schedule_values is not None:
-        #             param_group["lr"] = lr_schedule_values[it] * param_group["lr_scale"]                
-        #         if wd_schedule_values is not None and param_group["weight_decay"] > 0:
-        #             param_group["weight_decay"] = wd_schedule_values[it]
+        group_start = (data_iter_step // update_freq) * update_freq
+        group_size = min(update_freq, total_batches - group_start)
+        is_update_step = (data_iter_step + 1) % update_freq == 0 or data_iter_step + 1 == total_batches
+        if data_iter_step % update_freq == 0:
+            if lr_schedule_values is not None:
+                if it >= len(lr_schedule_values):
+                    raise RuntimeError(f"LR schedule index {it} exceeds schedule length {len(lr_schedule_values)}")
+                for param_group in optimizer.param_groups:
+                    multiplier = 1.0 if param_group.get("name") == "predictor" else 0.1
+                    param_group["lr"] = float(lr_schedule_values[it]) * multiplier
+            if wd_schedule_values is not None:
+                if it >= len(wd_schedule_values):
+                    raise RuntimeError(f"WD schedule index {it} exceeds schedule length {len(wd_schedule_values)}")
+                for param_group in optimizer.param_groups:
+                    if param_group["weight_decay"] > 0:
+                        param_group["weight_decay"] = float(wd_schedule_values[it])
         imgs, texts, speechs, targets = None, None, None, None
         ta_index = np.random.randint(num_tasks)
         ta = ta_sel[ta_index]
@@ -318,16 +331,17 @@ def train_epoch_uni(model: torch.nn.Module, criterion: dict,
         #     sys.exit(1)
         ######  Update
         if loss_scaler is None:
-            loss /= update_freq
+            loss /= group_size
             model.backward(loss)
-            model.step()
+            if is_update_step:
+                model.step()
         else:
             is_second_order = hasattr(optimizer, 'is_second_order') and optimizer.is_second_order
-            loss /= update_freq
+            loss /= group_size
             grad_norm = loss_scaler(loss, optimizer, clip_grad=max_norm,
                                     parameters=model.parameters(), create_graph=is_second_order,
-                                    update_grad=(data_iter_step + 1) % update_freq == 0)
-            if (data_iter_step + 1) % update_freq == 0:
+                                    update_grad=is_update_step)
+            if is_update_step:
                 optimizer.zero_grad()
 
         if torch.cuda.is_available():

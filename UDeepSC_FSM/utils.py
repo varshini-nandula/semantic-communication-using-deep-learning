@@ -581,7 +581,7 @@ def adjust_learning_rate(param_groups, init_lr, min_lr, step, max_step, warming_
         backbone_lr = min(init_lr * 0.1, cos_lr)
     print('## Using lr  %.7f for BACKBONE, cosine lr = %.7f for PREDICTOR' % (backbone_lr, cos_lr))
     for param_group in param_groups:
-        if param_group['name'] == 'mask_generator':
+        if param_group['name'] == 'predictor':
             param_group['lr'] = cos_lr
         else:
             param_group['lr'] = backbone_lr # init_lr * 0.01 # cos_lr * base_multi
