@@ -202,9 +202,9 @@ class UDeepSC(nn.Module):
             x_img = self.img_channel_to_decoder(x_img)
         elif ta_perform.startswith('spe'):
             x_spe, m_dict['spe'], rho_dict['spe'] = self.spe_encoder(speech, ta_perform, noise_std, cbr)
-            # The speech task token is removed by the encoder before quantization;
-            # only the time frames are payload candidates (plus the retained CLS).
-            x_spe, codebook_loss['spe'] = quantize('spe', x_spe, speech.shape[1])
+            # Standalone speech retains the appended task token through quantization,
+            # so the candidate set is speech frames plus that task token.
+            x_spe, codebook_loss['spe'] = quantize('spe', x_spe, speech.shape[1] + 1)
             x_spe = self.spe_channel_to_decoder(x_spe)
         elif ta_perform.startswith('vqa'):
             x_text, m_dict['text'], rho_dict['text'] = self.text_encoder(text, ta_perform, noise_std, cbr)
