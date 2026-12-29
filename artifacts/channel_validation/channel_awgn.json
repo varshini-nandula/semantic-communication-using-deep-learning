@@ -1,0 +1,58 @@
+{
+  "channel": "AWGN",
+  "modulation": "Gray 16-QAM",
+  "bits_per_symbol": 4,
+  "snr_convention": "Es/N0 dB referenced to pre-fading average symbol power",
+  "fading": "independent flat per symbol; Rayleigh CN(0,1); Rician K=1, unit mean power",
+  "receiver": "ideal CSI zero-forcing for fading",
+  "seed": 2026,
+  "symbols_per_snr": 100000,
+  "elapsed_seconds": 1.5588227999996889,
+  "rows": [
+    {
+      "snr_db_es_n0": -6.0,
+      "bits": 400000,
+      "errors": 159917,
+      "ber": 0.3997925,
+      "ber_ci95_low": 0.39827541915959963,
+      "ber_ci95_high": 0.40131150553684003,
+      "awgn_16qam_exact_ber": 0.4010214133058297
+    },
+    {
+      "snr_db_es_n0": 0.0,
+      "bits": 400000,
+      "errors": 114481,
+      "ber": 0.2862025,
+      "ber_ci95_low": 0.2848038675014503,
+      "ber_ci95_high": 0.28760523893057405,
+      "awgn_16qam_exact_ber": 0.2872800261420329
+    },
+    {
+      "snr_db_es_n0": 6.0,
+      "bits": 400000,
+      "errors": 56547,
+      "ber": 0.1413675,
+      "ber_ci95_low": 0.14029126013584323,
+      "ber_ci95_high": 0.14245062815790657,
+      "awgn_16qam_exact_ber": 0.14144187591993806
+    },
+    {
+      "snr_db_es_n0": 10.0,
+      "bits": 400000,
+      "errors": 23702,
+      "ber": 0.059255,
+      "ber_ci95_low": 0.05852755178615877,
+      "ber_ci95_high": 0.05999091365138178,
+      "awgn_16qam_exact_ber": 0.05899272526791445
+    },
+    {
+      "snr_db_es_n0": 14.0,
+      "bits": 400000,
+      "errors": 3812,
+      "ber": 0.00953,
+      "ber_ci95_low": 0.009233592570111278,
+      "ber_ci95_high": 0.009835827940956386,
+      "awgn_16qam_exact_ber": 0.009375613534969199
+    }
+  ]
+}

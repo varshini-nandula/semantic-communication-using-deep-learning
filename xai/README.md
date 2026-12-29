@@ -20,7 +20,9 @@ This directory contains research analysis code for the UDeepSC_FSM baseline. It 
 Run from the project root with the baseline dependencies installed. Each script accepts a strict model checkpoint (`model` or a raw state dict); incompatible/missing weights raise an error. The checkpoint architecture must match the baseline `UDeepSC_model` defaults. Typical commands:
 
 ```bash
-python xai/channel_validation.py --snrs -6 0 6 10 14 --symbols 100000 --seed 2026 --output scratch/channel_awgn.json --plot scratch/channel_awgn.png
+python xai/channel_validation.py --snrs -6 0 6 10 14 --symbols 100000 --seed 2026 --channel AWGN --output artifacts/channel_validation/channel_awgn.json --plot artifacts/channel_validation/channel_awgn.png
+python xai/channel_validation.py --snrs -6 0 6 10 14 --symbols 100000 --seed 2026 --channel RAYLEIGH --output artifacts/channel_validation/channel_rayleigh.json --plot artifacts/channel_validation/channel_rayleigh.png
+python xai/channel_validation.py --snrs -6 0 6 10 14 --symbols 100000 --seed 2026 --channel RICIAN --output artifacts/channel_validation/channel_rician.json --plot artifacts/channel_validation/channel_rician.png
 python xai/plumbing_smoke.py --data-path UDeepSC_FSM/data --output scratch/plumbing_smoke.json
 python xai/gradcam_image.py --checkpoint PATH --data-path PATH --output-dir xai_outputs --samples 10 --snr 10
 python xai/fsm_alignment.py --checkpoint PATH --data-path PATH --output-dir xai_outputs --samples 10 --snrs -6 0 6 10 14 --cbrs 0.25 0.5 0.75
@@ -32,7 +34,7 @@ The image commands use the baseline CIFAR test split and preprocessing. `plumbin
 
 ## Channel contract
 
-The active Python path is Gray-coded 16-QAM, four uncoded bits per VQ index, Es/N0 in dB relative to pre-fading average symbol energy, complex AWGN with N0/2 per real component, independent flat Rayleigh `h ~ CN(0,1)` per symbol, and ideal CSI zero-forcing for fading. Rician uses normalized average fading power and K=1. The neural model's active forward path is hard NumPy modulation/demodulation; its VQ straight-through expression supplies a surrogate gradient around the hard path. `Channels.AWGN/Rayleigh` is not the active model path. The AWGN check uses an exact Gray 16-QAM reference computed from the four 4-PAM decision regions per real axis; a high-SNR approximation showed excessive low-SNR error and was not used as the acceptance reference. Seeded AWGN, Rayleigh, and Rician data/plots are at `scratch/channel_{awgn,rayleigh,rician}.{json,png}`.
+The active Python path is Gray-coded 16-QAM, four uncoded bits per VQ index, Es/N0 in dB relative to pre-fading average symbol energy, complex AWGN with N0/2 per real component, independent flat Rayleigh `h ~ CN(0,1)` per symbol, and ideal CSI zero-forcing for fading. Rician uses normalized average fading power and K=1. The neural model's active forward path is hard NumPy modulation/demodulation; its VQ straight-through expression supplies a surrogate gradient around the hard path. `Channels.AWGN/Rayleigh` is not the active model path. The AWGN check uses an exact Gray 16-QAM reference computed from the four 4-PAM decision regions per real axis; a high-SNR approximation showed excessive low-SNR error and was not used as the acceptance reference. Seeded AWGN, Rayleigh, and Rician data/plots are in `artifacts/channel_validation/`.
 
 ## Interpretation limits
 
