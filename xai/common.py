@@ -41,9 +41,10 @@ def image_test_loader(data_path: str | Path, batch_size: int = 1, workers: int =
     from types import SimpleNamespace
     from datasets import build_dataset_test
 
-    args = SimpleNamespace(input_size=224, data_path=str(data_path), train_interpolation="bicubic",
+    args = SimpleNamespace(input_size=224, data_path=str(data_path), ta_perform="imgr",
+                           train_interpolation="bicubic",
                            batch_size=batch_size, num_workers=workers, pin_mem=False)
-    ds = build_dataset_test(is_train=False, args=args, ta_perform="imgr")
+    ds = build_dataset_test(is_train=False, args=args)
     return torch.utils.data.DataLoader(ds, batch_size=batch_size, shuffle=False,
                                        num_workers=workers, pin_memory=False, drop_last=False)
 

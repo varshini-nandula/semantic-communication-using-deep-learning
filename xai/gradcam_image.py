@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -56,16 +57,23 @@ def rank_correlation(a, b):
     return float(np.corrcoef(ra, rb)[0, 1]) if len(a) > 1 else float("nan")
 
 
-def randomized_copy(model):
-    import copy
-    clone = copy.deepcopy(model).eval()
-    generator = torch.Generator(device="cpu").manual_seed(7421)
+@contextmanager
+def randomized_weights(model, seed=7421):
+    """Temporarily randomize model parameters, then restore them exactly.
+
+    Avoids deepcopy because the legacy baseline stores non-leaf positional tensors.
+    """
+    original = {key: value.detach().clone() for key, value in model.state_dict().items()}
+    generator = torch.Generator(device="cpu").manual_seed(seed)
     with torch.no_grad():
-        for name, param in clone.named_parameters():
+        for _name, param in model.named_parameters():
             if param.is_floating_point():
                 fresh = torch.empty(param.shape, dtype=param.dtype, device="cpu").normal_(generator=generator)
                 param.copy_(fresh.to(param.device, dtype=param.dtype) * 0.02)
-    return clone
+    try:
+        yield model
+    finally:
+        model.load_state_dict(original, strict=True)
 
 
 def main():
@@ -84,9 +92,6 @@ def main():
         p.error("--samples must be positive")
     model = load_model(a.checkpoint, a.device)
     loader = image_test_loader(a.data_path, batch_size=1)
-    randomized = randomized_copy(model) if a.randomization_check else None
-    if randomized is not None:
-        randomized.to(a.device)
     a.output_dir.mkdir(parents=True, exist_ok=True)
     meta = {"task": "imgr", "checkpoint": str(Path(a.checkpoint).resolve()), "split": "CIFAR test",
             "snr_db_es_n0": a.snr, "channel": a.channel, "attribution_cbr": 1.0,
@@ -102,8 +107,9 @@ def main():
         cam = attribution(model, image, a.snr, a.channel, sample_seed)
         row = {"sample_id": sample_id, "target_scalar_neg_mse": cam["target_scalar_neg_mse"]}
         arrays = {key: cam[key] for key in ("scores", "patch_scores", "patch_grid", "cls_score", "task_score")}
-        if randomized is not None:
-            rand = attribution(randomized, image, a.snr, a.channel, sample_seed)
+        if a.randomization_check:
+            with randomized_weights(model, seed=a.seed + 7421):
+                rand = attribution(model, image, a.snr, a.channel, sample_seed)
             row["randomized_map_spearman"] = rank_correlation(cam["patch_scores"], rand["patch_scores"])
             row["randomized_map_cosine"] = float(F.cosine_similarity(
                 torch.tensor(cam["patch_scores"]).flatten(), torch.tensor(rand["patch_scores"]).flatten(), dim=0))
