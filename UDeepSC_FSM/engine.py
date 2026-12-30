@@ -324,11 +324,13 @@ def train_epoch_uni(model: torch.nn.Module, criterion: dict,
         outputs, mask_m, rho, vq_loss = outputs
         
         loss_value = loss.item()
-        # print(loss)
-        ######  Error                              
-        # if not math.isfinite(loss_value):   
-        #     print("Loss is {}, stopping training".format(loss_value))
-        #     sys.exit(1)
+        # Stop before backward/optimizer updates can propagate nonfinite
+        # values into model parameters or a later checkpoint.
+        if not math.isfinite(loss_value):
+            raise FloatingPointError(
+                f"Non-finite loss for task={ta!r} at epoch={epoch}, "
+                f"batch={data_iter_step}: {loss_value}"
+            )
         ######  Update
         if loss_scaler is None:
             loss /= group_size

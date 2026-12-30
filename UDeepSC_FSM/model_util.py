@@ -836,7 +836,11 @@ class mask_gen(nn.Module):
         x = self.in_conv(x)
         B, N, C = x.size()
         local_x = x[:,:, :C//2]
-        global_x = (x[:,:, C//2:] * policy).sum(dim=1, keepdim=True) / torch.sum(policy, dim=1, keepdim=True)
+        # A hard Gumbel mask can drop every candidate for a sample during
+        # training. Keep the pooled feature finite in that case; inference
+        # separately enforces at least one selected token.
+        policy_count = torch.sum(policy, dim=1, keepdim=True).clamp_min(1.0)
+        global_x = (x[:, :, C//2:] * policy).sum(dim=1, keepdim=True) / policy_count
  
         x = torch.cat([local_x, global_x.expand(B, N, C//2), noise_feature.expand(B,N,C//2)], dim=-1)
         return self.out_conv(x)
