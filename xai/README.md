@@ -46,13 +46,21 @@ The image oracle selector under Phase 3 uses five independent score-pass noise s
 
 ## Kaggle `imgr` checkpoint handoff
 
-The local workspace has no verified reconstruction checkpoint, and training is not run by this tool. For the current baseline, run on a Kaggle GPU from `UDeepSC_FSM/` after installing the dependencies and attaching CIFAR-10:
+The local workspace has no verified reconstruction checkpoint, and training is not run by this tool. For the current baseline, run on a Kaggle GPU from `UDeepSC_FSM/` after installing the dependencies and attaching CIFAR-10. `--epochs 300` defines one global learning-rate schedule; `--end_epoch` limits the current session while preserving that schedule. Checkpoints contain model, optimizer, scaler, and random-generator state, and `--auto_resume` restores the latest task checkpoint under the same output directory.
 
 ```bash
 python udeepsc_main.py --model UDeepSC_model --ta_sel imgr --ta_perform imgr \
   --data_path ./data --input_size 224 --batch_size 64 --num_samples 15000 \
-  --update_freq 1 --epochs 300 --save_freq 15 --num_workers 2 --device cuda \
-  --seed 2026 --output_dir /kaggle/working/udeepsc_fsm_imgr_phase3
+  --epochs 300 --end_epoch 50 --save_freq 10 \
+  --num_workers 2 --device cuda --seed 2026 \
+  --output_dir /kaggle/working/udeepsc_fsm_imgr_phase3_resumable
+
+# Next Kaggle session/cell: continue through epoch 100 from the latest save.
+python udeepsc_main.py --model UDeepSC_model --ta_sel imgr --ta_perform imgr \
+  --data_path ./data --input_size 224 --batch_size 64 --num_samples 15000 \
+  --epochs 300 --end_epoch 100 --save_freq 10 --auto_resume \
+  --num_workers 2 --device cuda --seed 2026 \
+  --output_dir /kaggle/working/udeepsc_fsm_imgr_phase3_resumable
 ```
 
-The current one-task sampler caps the epoch at 15,000 training examples; the command makes that cap explicit. Because `--ta_perform imgr` enables held-out evaluation in the training loop, each epoch evaluates CIFAR-10 test data. Check Kaggle runtime and storage before committing to all 300 epochs. The final checkpoint path is `/kaggle/working/udeepsc_fsm_imgr_phase3/ckpt_imgr/checkpoint-299.pth`. Record the exact source archive hash, split, seed, configuration, and final held-out loss/PSNR with the checkpoint; do not use this command’s expected path as evidence that training completed.
+Repeat with `--end_epoch 150`, `200`, `250`, then `300`, keeping all other options and `--output_dir` unchanged. `--auto_resume` advances from the latest checkpoint; a stop after epoch 89 with `--save_freq 10` resumes from checkpoint 79 and retrains only the unfinished portion. The current one-task sampler caps the epoch at 15,000 training examples. Because `--ta_perform imgr` enables held-out evaluation in the training loop, each epoch evaluates CIFAR-10 test data. The final checkpoint path is `/kaggle/working/udeepsc_fsm_imgr_phase3_resumable/ckpt_imgr/checkpoint-299.pth`. Kaggle working files can disappear when a runtime is reset, so download or save checkpoint artifacts between sessions. Record the source revision, split, seed, configuration, and final held-out loss/PSNR; don’t treat an expected path as proof that training completed.
