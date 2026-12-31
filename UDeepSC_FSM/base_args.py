@@ -11,6 +11,8 @@ def get_args():
     parser = argparse.ArgumentParser('U-DeepSC training script', add_help=False)
     parser.add_argument('--batch_size', default=64, type=int)
     parser.add_argument('--epochs', default=300, type=int)
+    parser.add_argument('--end_epoch', default=None, type=int,
+                        help='Exclusive epoch limit for this invocation; --epochs remains the total schedule length')
     parser.add_argument('--save_freq', default=15, type=int)
     parser.add_argument('--update_freq', default=1, type=int)
     parser.add_argument('--chep', default='', type=str,

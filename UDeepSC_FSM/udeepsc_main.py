@@ -32,11 +32,18 @@ def main(args):
     seed_initial(seed=args.seed)
     ####################################### Get the model
     model = get_model(args)
+    resume_training_state = False
     if args.resume:
-        print(args.resume)
-        checkpoint_model = load_checkpoint(model, args)
-        
-        utils.load_state_dict(model, checkpoint_model, prefix=args.model_prefix)
+        resume_checkpoint = torch.load(args.resume, map_location='cpu', weights_only=False)
+        resume_training_state = (
+            isinstance(resume_checkpoint, dict)
+            and all(key in resume_checkpoint for key in ('model', 'optimizer', 'epoch'))
+        )
+        if not resume_training_state:
+            print(args.resume)
+            checkpoint_model = load_checkpoint(model, args)
+            utils.load_state_dict(model, checkpoint_model, prefix=args.model_prefix)
+        del resume_checkpoint
 
 
     model.to(device)
@@ -88,6 +95,11 @@ def main(args):
         opt_args['betas'] = args.opt_betas
     optimizer = torch.optim.AdamW(parameter_group, **opt_args)
     loss_scaler = NativeScaler()
+
+    if resume_training_state or args.auto_resume:
+        utils.auto_load_model(
+            args, model, model_without_ddp, optimizer, loss_scaler, model_ema=None
+        )
 
     print("Use step level LR & WD scheduler!")
     lr_schedule_values = utils.cosine_scheduler(
@@ -146,7 +158,17 @@ def main(args):
     print(f"Start training for {args.epochs} epochs")
     max_accuracy = 0.0
     start_time = time.time()
-    for epoch in range(args.start_epoch, args.epochs):
+    run_end_epoch = args.end_epoch if args.end_epoch is not None else args.epochs
+    if not (0 <= args.start_epoch <= run_end_epoch <= args.epochs):
+        raise ValueError(
+            f"Require 0 <= start_epoch <= end_epoch <= epochs; got "
+            f"{args.start_epoch}, {run_end_epoch}, {args.epochs}"
+        )
+    print(
+        f"Running epochs {args.start_epoch + 1} through {run_end_epoch} "
+        f"with a {args.epochs}-epoch schedule"
+    )
+    for epoch in range(args.start_epoch, run_end_epoch):
         if args.distributed:
             for trainloader in trainloader_group.values():
                 trainloader.sampler.set_epoch(epoch)
@@ -161,11 +183,6 @@ def main(args):
         inter_time_str = str(datetime.timedelta(seconds=int(inter_time)))
         print('Training time {}'.format(inter_time_str))
 
-        if args.output_dir and args.save_ckpt:
-            if (epoch + 1) % args.save_freq == 0 or epoch + 1 == args.epochs:
-                utils.save_model(
-                    args=args, model=model, model_without_ddp=model_without_ddp, optimizer=optimizer,
-                    loss_scaler=loss_scaler, epoch=epoch, model_ema=None)
         if dataloader_val is not None:
             if args.ta_perform.startswith('img') or args.ta_perform.startswith('text'):
                 test_stats = evaluate(ta_perform=args.ta_perform, 
@@ -199,6 +216,16 @@ def main(args):
                 print("Per Answer Type Accuracy is the following:")
                 for ansType in test_stats['perAnswerType']:
                     print("%s : %.02f" % (ansType, test_stats['perAnswerType'][ansType]))
+
+        should_save = (
+            (epoch + 1) % args.save_freq == 0
+            or epoch + 1 == args.epochs
+            or epoch + 1 == run_end_epoch
+        )
+        if args.output_dir and args.save_ckpt and should_save:
+            utils.save_model(
+                args=args, model=model, model_without_ddp=model_without_ddp, optimizer=optimizer,
+                loss_scaler=loss_scaler, epoch=epoch, model_ema=None)
        
     total_time = time.time() - start_time
     total_time_str = str(datetime.timedelta(seconds=int(total_time)))

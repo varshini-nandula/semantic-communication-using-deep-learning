@@ -4,6 +4,7 @@ import csv
 import math
 import time
 import json
+import random
 import thop
 import torch
 import datetime
@@ -334,33 +335,49 @@ def save_model(args, epoch, model, model_without_ddp, optimizer, loss_scaler, mo
                 'epoch': epoch,
                 'scaler': loss_scaler.state_dict(),
                 'args': args,
+                'rng_state': {
+                    'python': random.getstate(),
+                    'numpy': np.random.get_state(),
+                    'torch': torch.get_rng_state(),
+                    'cuda': torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+                },
             }
 
             if model_ema is not None:
                 to_save['model_ema'] = get_state_dict(model_ema)
 
             save_on_master(to_save, checkpoint_path)
+            if is_main_process():
+                print(
+                    f"Checkpoint saved after epoch {epoch + 1}/{args.epochs}: "
+                    f"{checkpoint_path}"
+                )
     else:
         client_state = {'epoch': epoch}
         if model_ema is not None:
             client_state['model_ema'] = get_state_dict(model_ema)
         model.save_checkpoint(save_dir=args.output_dir, tag="checkpoint-%s" % epoch_name, client_state=client_state)
+        if is_main_process():
+            print(
+                f"Checkpoint saved after epoch {epoch + 1}/{args.epochs}: "
+                f"{Path(args.output_dir) / ('checkpoint-' + epoch_name)}"
+            )
 
 
 def auto_load_model(args, model, model_without_ddp, optimizer, loss_scaler, model_ema=None):
     output_dir = Path(args.output_dir)
     if loss_scaler is not None:
-        # torch.amp
+        checkpoint_dir = output_dir / ('ckpt_' + args.ta_perform) if args.ta_perform else output_dir
         if args.auto_resume and len(args.resume) == 0:
             import glob
-            all_checkpoints = glob.glob(os.path.join(output_dir, 'checkpoint-*.pth'))
+            all_checkpoints = glob.glob(os.path.join(checkpoint_dir, 'checkpoint-*.pth'))
             latest_ckpt = -1
             for ckpt in all_checkpoints:
                 t = ckpt.split('-')[-1].split('.')[0]
                 if t.isdigit():
                     latest_ckpt = max(int(t), latest_ckpt)
             if latest_ckpt >= 0:
-                args.resume = os.path.join(output_dir, 'checkpoint-%d.pth' % latest_ckpt)
+                args.resume = os.path.join(checkpoint_dir, 'checkpoint-%d.pth' % latest_ckpt)
             print("Auto resume checkpoint: %s" % args.resume)
 
         if args.resume:
@@ -368,7 +385,7 @@ def auto_load_model(args, model, model_without_ddp, optimizer, loss_scaler, mode
                 checkpoint = torch.hub.load_state_dict_from_url(
                     args.resume, map_location='cpu', check_hash=True)
             else:
-                checkpoint = torch.load(args.resume, map_location='cpu')
+                checkpoint = torch.load(args.resume, map_location='cpu', weights_only=False)
             model_without_ddp.load_state_dict(checkpoint['model'])
             print("Resume checkpoint %s" % args.resume)
             if 'optimizer' in checkpoint and 'epoch' in checkpoint:
@@ -378,7 +395,17 @@ def auto_load_model(args, model, model_without_ddp, optimizer, loss_scaler, mode
                     _load_checkpoint_for_ema(model_ema, checkpoint['model_ema'])
                 if 'scaler' in checkpoint:
                     loss_scaler.load_state_dict(checkpoint['scaler'])
-                print("With optim & sched!")
+                rng_state = checkpoint.get('rng_state')
+                if rng_state:
+                    random.setstate(rng_state['python'])
+                    np.random.set_state(rng_state['numpy'])
+                    torch.set_rng_state(rng_state['torch'])
+                    if torch.cuda.is_available() and rng_state.get('cuda') is not None:
+                        torch.cuda.set_rng_state_all(rng_state['cuda'])
+                print(
+                    f"Restored model, optimizer, scaler, and RNG state; resuming at epoch "
+                    f"{args.start_epoch + 1}/{args.epochs}"
+                )
     else:
         # deepspeed, only support '--auto_resume'.
         if args.auto_resume:
